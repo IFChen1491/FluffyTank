@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#ffecd1">
+  <title>毛球戰車大作戰｜Fluffy Tank</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Toast Notification -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- Mobile Portrait Hint Overlay (Dismissible, playable in portrait!) -->
+    <div id="portrait-overlay" class="portrait-overlay hidden" role="dialog" aria-label="橫放遊玩建議">
+      <div class="portrait-card">
+        <div class="portrait-icon">📱↻</div>
+        <h2>建議橫放手機獲得最佳砲擊視野</h2>
+        <p>直向模式也可完整觸控瞄準與釋放技能，點擊下方按鈕即可關閉提示繼續遊玩。</p>
+        <button id="btn-dismiss-portrait" type="button" class="btn btn-primary">關閉提示，繼續遊玩</button>
+      </div>
+    </div>
+
+    <!-- ==================== SCREEN 1: TITLE ==================== -->
+    <section id="screen-title" class="screen screen-menu">
+      <div class="menu-topbar">
+        <span class="version-pill">v1.0.0 · 純前端靜態版</span>
+        <button id="btn-title-mute" type="button" class="btn btn-icon" aria-label="靜音切換" aria-pressed="false">🔊</button>
+      </div>
+
+      <div class="title-hero">
+        <div class="hero-badge">🐾 萌系回合砲擊大作戰</div>
+        <h1 class="game-title">毛球戰車大作戰</h1>
+        <p class="game-subtitle">Fluffy Tank · 蓄力拖曳瞄準 × 掩體爆破 × 覺醒逆轉</p>
+
+        <div class="mode-buttons">
+          <button id="btn-mode-pve" type="button" class="btn btn-primary btn-lg">
+            <span class="btn-emoji">🏔️</span>
+            <span>單人五關挑戰 (PVE)</span>
+          </button>
+          <button id="btn-mode-hotseat" type="button" class="btn btn-secondary btn-lg">
+            <span class="btn-emoji">🎮</span>
+            <span>本機雙人輪流 (Hotseat)</span>
+          </button>
+          <button id="btn-mode-online" type="button" class="btn btn-accent btn-lg">
+            <span class="btn-emoji">🌐</span>
+            <span>線上 P2P 好友對戰</span>
+          </button>
+          <button id="btn-open-stats" type="button" class="btn btn-ghost btn-lg">
+            <span class="btn-emoji">🏆</span>
+            <span>戰績與關卡紀錄</span>
+          </button>
+        </div>
+      </div>
+
+      <footer class="title-footer">
+        <span>空白戰鬥區任意位置拖曳即可瞄準發射 · 支援手機與桌機</span>
+      </footer>
+    </section>
+
+    <!-- ==================== SCREEN 2: STAGE SELECT ==================== -->
+    <section id="screen-stage-select" class="screen screen-menu hidden">
+      <div class="screen-header">
+        <button id="btn-stage-back" type="button" class="btn btn-ghost btn-back">← 返回</button>
+        <h2>單人五關挑戰</h2>
+        <div class="header-spacer"></div>
+      </div>
+      <div id="stage-list" class="stage-list"></div>
+    </section>
+
+    <!-- ==================== SCREEN 3: CHARACTER SELECT ==================== -->
+    <section id="screen-char-select" class="screen screen-menu hidden">
+      <div class="screen-header">
+        <button id="btn-char-back" type="button" class="btn btn-ghost btn-back">← 返回</button>
+        <button id="char-select-logo" type="button" class="char-logo-btn" title="選擇出戰毛球戰車">
+          🐾 毛球戰車・角色整備室
+        </button>
+        <div class="header-spacer"></div>
+      </div>
+
+      <p id="char-select-subtitle" class="screen-subtitle">選擇你的出戰角色</p>
+
+      <div id="char-grid" class="char-grid"></div>
+      <div id="char-detail-panel" class="char-detail-panel"></div>
+
+      <div class="screen-footer-actions">
+        <button id="btn-char-confirm" type="button" class="btn btn-primary btn-lg">出擊！開始戰鬥</button>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 4: ONLINE LOBBY ==================== -->
+    <section id="screen-online-lobby" class="screen screen-menu hidden">
+      <div class="screen-header">
+        <button id="btn-online-back" type="button" class="btn btn-ghost btn-back">← 返回</button>
+        <h2>🌐 線上 P2P 對戰（PeerJS）</h2>
+        <div class="header-spacer"></div>
+      </div>
+
+      <div class="online-panel">
+        <div id="online-status-box" class="online-status-box">
+          請建立 5 碼房間，或輸入好友的 5 碼房號加入對戰。
+        </div>
+
+        <div class="online-actions-grid">
+          <div class="online-card">
+            <h3>房主建房</h3>
+            <p>建立 5 碼房號與邀請網址，由房主主導回合與結果同步。</p>
+            <button id="btn-create-room" type="button" class="btn btn-primary">建立 5 碼房間</button>
+          </div>
+
+          <div class="online-card">
+            <h3>輸入房號加入</h3>
+            <div class="join-row">
+              <input
+                id="input-room-code"
+                type="text"
+                maxlength="5"
+                inputmode="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="輸入 5 碼房號"
+                aria-label="5 碼房號"
+              >
+              <button id="btn-join-room" type="button" class="btn btn-secondary">加入房間</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="online-room-info" class="online-room-info hidden">
+          <div class="room-code-wrap">
+            <span>目前房號：</span>
+            <strong id="display-room-code" class="room-code-badge">-----</strong>
+            <button id="btn-copy-invite" type="button" class="btn btn-accent">📋 複製邀請網址</button>
+          </div>
+          <div id="online-peer-summary" class="online-peer-summary"></div>
+        </div>
+
+        <div id="online-char-picker" class="online-char-picker hidden"></div>
+
+        <div class="screen-footer-actions">
+          <button id="btn-online-start" type="button" class="btn btn-primary btn-lg hidden">🚀 開始對戰！</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== SCREEN 5: BATTLE ==================== -->
+    <section id="screen-battle" class="screen screen-battle hidden">
+      <canvas id="battle-canvas" class="battle-canvas"></canvas>
+
+      <!-- Top HUD -->
+      <header class="battle-topbar">
+        <div class="hud-player hud-p1">
+          <div class="hud-name-row">
+            <span id="hud-p1-name" class="hud-name">P1 小企鵝</span>
+            <span id="hud-p1-hp-text" class="hud-hp-text">105/105</span>
+          </div>
+          <div class="hp-track"><div id="hud-p1-hp-bar" class="hp-fill"></div></div>
+          <div id="hud-p1-badges" class="hud-badges"></div>
+        </div>
+
+        <div class="hud-center">
+          <div id="hud-turn-text" class="hud-turn">P1 回合</div>
+          <div class="hud-meta-row">
+            <span id="hud-wind-text" class="hud-wind">風速 → 0.0</span>
+            <span id="hud-stage-tag" class="hud-stage">第 1 關</span>
+          </div>
+        </div>
+
+        <div class="hud-player hud-p2">
+          <div class="hud-name-row">
+            <span id="hud-p2-name" class="hud-name">CPU 小企鵝</span>
+            <span id="hud-p2-hp-text" class="hud-hp-text">105/105</span>
+          </div>
+          <div class="hp-track"><div id="hud-p2-hp-bar" class="hp-fill hp-fill-p2"></div></div>
+          <div id="hud-p2-badges" class="hud-badges"></div>
+        </div>
+
+        <div class="hud-utils">
+          <button id="btn-battle-mute" type="button" class="btn btn-icon btn-hud" aria-label="靜音切換" aria-pressed="false">🔊</button>
+          <button id="btn-battle-menu" type="button" class="btn btn-icon btn-hud" aria-label="返回主選單" title="返回主選單">🏠</button>
+        </div>
+      </header>
+
+      <!-- Tuxedo Cat mid-air split cue -->
+      <div id="split-hint-banner" class="split-hint-banner hidden" aria-live="polite">
+        🐾 飛行中！點擊任意戰鬥畫面立即分裂「兩黑一白」三連彈！
+      </div>
+
+      <!-- Bottom Battle Controls: Left = Skills, Right = Emotes -->
+      <div class="battle-bottom-controls">
+        <div class="control-cluster control-left" aria-label="技能選擇">
+          <button id="btn-skill-basic" type="button" class="btn-skill active"></button>
+          <button id="btn-skill-signature" type="button" class="btn-skill"></button>
+          <button id="btn-skill-awakening" type="button" class="btn-skill btn-awakening"></button>
+        </div>
+
+        <div id="emote-bar" class="control-cluster control-right" aria-label="表情動畫"></div>
+      </div>
+
+      <!-- Online Disconnection Overlay -->
+      <div id="disconnect-overlay" class="modal-backdrop hidden" role="dialog" aria-label="連線狀態">
+        <div class="modal-card">
+          <h3>⚠️ 線上連線中斷</h3>
+          <p id="disconnect-message">對方已斷線，等待重連或選擇操作。</p>
+          <div class="modal-actions">
+            <button id="btn-reconnect-retry" type="button" class="btn btn-primary">重新連線</button>
+            <button id="btn-reconnect-exit" type="button" class="btn btn-ghost">退出房間</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Match Result Modal -->
+      <div id="modal-result" class="modal-backdrop hidden" role="dialog" aria-label="對戰結算">
+        <div class="modal-card result-card">
+          <h2 id="result-title">🏆 勝利！</h2>
+          <div id="result-stars" class="result-stars">★★★</div>
+          <p id="result-summary" class="result-summary"></p>
+          <div class="modal-actions">
+            <button id="btn-result-retry" type="button" class="btn btn-secondary">再打一場</button>
+            <button id="btn-result-next" type="button" class="btn btn-primary hidden">下一關 →</button>
+            <button id="btn-result-home" type="button" class="btn btn-ghost">回主選單</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== MODAL: SECRET PASSWORD (SUNEO) ==================== -->
+    <div id="modal-password" class="modal-backdrop hidden" role="dialog" aria-label="隱藏角色解鎖密碼">
+      <div class="modal-card">
+        <h3>👑 神秘戰車認證</h3>
+        <p>請輸入隱藏通行密碼以解鎖皇者戰車：</p>
+        <input
+          id="input-secret-pwd"
+          type="password"
+          inputmode="numeric"
+          maxlength="8"
+          placeholder="請輸入密碼"
+          aria-label="解鎖密碼"
+        >
+        <div id="pwd-feedback" class="pwd-feedback"></div>
+        <div class="modal-actions">
+          <button id="btn-pwd-submit" type="button" class="btn btn-primary">確認解鎖</button>
+          <button id="btn-pwd-cancel" type="button" class="btn btn-ghost">取消</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== MODAL: STATS & HISTORY ==================== -->
+    <div id="modal-stats" class="modal-backdrop hidden" role="dialog" aria-label="戰績與紀錄">
+      <div class="modal-card modal-card-wide">
+        <div class="modal-head-row">
+          <h3>🏆 戰績與關卡紀錄</h3>
+          <button id="btn-stats-close" type="button" class="btn btn-icon" aria-label="關閉">✕</button>
+        </div>
+        <div id="stats-summary-grid" class="stats-summary-grid"></div>
+        <h4 class="stats-section-title">五關通關紀錄</h4>
+        <div id="stats-stages-list" class="stats-stages-list"></div>
+        <h4 class="stats-section-title">最近 10 場對戰</h4>
+        <div id="stats-recent-list" class="stats-recent-list"></div>
+        <textarea id="stats-export-box" class="stats-export-box hidden" readonly aria-label="匯出的戰績 JSON"></textarea>
+        <div class="modal-actions">
+          <button id="btn-stats-export" type="button" class="btn btn-secondary">📤 匯出戰績 JSON</button>
+          <button id="btn-stats-reset" type="button" class="btn btn-danger">🗑️ 重置紀錄</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== MODAL: RESET CONFIRM ==================== -->
+    <div id="modal-reset-confirm" class="modal-backdrop hidden" role="dialog" aria-label="確認重置戰績">
+      <div class="modal-card">
+        <h3>確認重置全部紀錄？</h3>
+        <p>這將會清除五關星數、勝敗場、最近 10 場與小夫解鎖狀態，無法復原。</p>
+        <div class="modal-actions">
+          <button id="btn-reset-confirm-yes" type="button" class="btn btn-danger">確定重置</button>
+          <button id="btn-reset-confirm-no" type="button" class="btn btn-ghost">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
