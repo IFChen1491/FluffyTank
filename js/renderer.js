@@ -876,6 +876,10 @@ export class GameRenderer {
 
   drawBackdrop(ctx, state, theme) {
     const t = state.time;
+    const worldLeft = Math.min(-200, -this.view.offsetX / this.view.scale - 80);
+    const worldRight = Math.max(WORLD_W + 200, (this.view.width - this.view.offsetX) / this.view.scale + 80);
+    const worldBottom = Math.max(WORLD_H + 100, (this.view.height - this.view.offsetY) / this.view.scale + 120);
+
     // Soft sun / moon
     ctx.save();
     ctx.fillStyle = state.theme === 'twilight' || state.theme === 'royal' ? '#fff7d1' : '#ffe985';
@@ -899,24 +903,24 @@ export class GameRenderer {
     // Far cute pastel hills
     ctx.fillStyle = theme.hillFar;
     ctx.beginPath();
-    ctx.moveTo(-200, WORLD_H + 100);
-    for (let x = -200; x <= WORLD_W + 200; x += 40) {
+    ctx.moveTo(worldLeft, worldBottom);
+    for (let x = worldLeft; x <= worldRight; x += 40) {
       const y = 390 + Math.sin(x * 0.0045) * 46 + Math.cos(x * 0.009) * 18;
       ctx.lineTo(x, y);
     }
-    ctx.lineTo(WORLD_W + 200, WORLD_H + 100);
+    ctx.lineTo(worldRight, worldBottom);
     ctx.closePath();
     ctx.fill();
 
     // Near hills
     ctx.fillStyle = theme.hillNear;
     ctx.beginPath();
-    ctx.moveTo(-200, WORLD_H + 100);
-    for (let x = -200; x <= WORLD_W + 200; x += 40) {
+    ctx.moveTo(worldLeft, worldBottom);
+    for (let x = worldLeft; x <= worldRight; x += 40) {
       const y = 450 + Math.cos(x * 0.0055 + 1.2) * 38;
       ctx.lineTo(x, y);
     }
-    ctx.lineTo(WORLD_W + 200, WORLD_H + 100);
+    ctx.lineTo(worldRight, worldBottom);
     ctx.closePath();
     ctx.fill();
   }
@@ -945,21 +949,25 @@ export class GameRenderer {
   drawTerrain(ctx, terrain, theme) {
     if (!terrain || terrain.length === 0) return;
 
-    // Main soil polygon extending below screen
+    const worldLeft = Math.min(-200, -this.view.offsetX / this.view.scale - 80);
+    const worldRight = Math.max(WORLD_W + 200, (this.view.width - this.view.offsetX) / this.view.scale + 80);
+    const worldBottom = Math.max(WORLD_H + 220, (this.view.height - this.view.offsetY) / this.view.scale + 120);
+
+    // Main soil polygon extending seamlessly to bottom of any viewport (including tall portrait!)
     ctx.save();
-    const grad = ctx.createLinearGradient(0, 360, 0, WORLD_H + 180);
+    const grad = ctx.createLinearGradient(0, 360, 0, worldBottom);
     grad.addColorStop(0, theme.soilBody);
     grad.addColorStop(1, theme.soilDeep);
     ctx.fillStyle = grad;
 
     ctx.beginPath();
-    ctx.moveTo(-200, WORLD_H + 220);
-    ctx.lineTo(-200, terrain[0]);
+    ctx.moveTo(worldLeft, worldBottom);
+    ctx.lineTo(worldLeft, terrain[0]);
     for (let i = 0; i < terrain.length; i++) {
       ctx.lineTo(i * TERRAIN_STEP, terrain[i]);
     }
-    ctx.lineTo(WORLD_W + 200, terrain[terrain.length - 1]);
-    ctx.lineTo(WORLD_W + 200, WORLD_H + 220);
+    ctx.lineTo(worldRight, terrain[terrain.length - 1]);
+    ctx.lineTo(worldRight, worldBottom);
     ctx.closePath();
     ctx.fill();
 
@@ -967,24 +975,22 @@ export class GameRenderer {
     ctx.strokeStyle = theme.soilTop;
     ctx.lineWidth = 14;
     ctx.beginPath();
+    ctx.moveTo(worldLeft, terrain[0] + 4);
     for (let i = 0; i < terrain.length; i++) {
-      const x = i * TERRAIN_STEP;
-      const y = terrain[i] + 4;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      ctx.lineTo(i * TERRAIN_STEP, terrain[i] + 4);
     }
+    ctx.lineTo(worldRight, terrain[terrain.length - 1] + 4);
     ctx.stroke();
 
     // Deep brown storybook outline along surface
     ctx.strokeStyle = OUTLINE;
     ctx.lineWidth = 3.5;
     ctx.beginPath();
+    ctx.moveTo(worldLeft, terrain[0]);
     for (let i = 0; i < terrain.length; i++) {
-      const x = i * TERRAIN_STEP;
-      const y = terrain[i];
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      ctx.lineTo(i * TERRAIN_STEP, terrain[i]);
     }
+    ctx.lineTo(worldRight, terrain[terrain.length - 1]);
     ctx.stroke();
     ctx.restore();
   }
