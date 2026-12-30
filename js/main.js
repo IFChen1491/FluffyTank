@@ -59,7 +59,7 @@ import {
   getRoomCodeFromUrl,
 } from './network.js';
 
-export const APP_VERSION = '1.0.5';
+export const APP_VERSION = '1.0.6';
 export const AIM_PREVIEW_TTL_MS = 1600;
 export const AIM_PREVIEW_HOLD_REFRESH_MS = 450;
 
@@ -570,6 +570,10 @@ class FluffyTankApp {
   }
 
   handleSecretLogoTap(targetEl = null) {
+    // Once Suneo is already unlocked, suppress secret tap resonance & password prompt
+    if (this.save && this.save.suneoUnlocked) {
+      return;
+    }
     const now = Date.now();
     if (now - this.logoLastTapAt > 4000) {
       this.logoTapCount = 0;
@@ -615,9 +619,17 @@ class FluffyTankApp {
       setTimeout(() => {
         this.dom.modalPassword.classList.remove('golden-flash');
         this.dom.modalPassword.classList.add('hidden');
-        this.selectedChars[this.charSelectSlot] = 'suneo';
-        this.renderCharSelect();
-        if (this.screen === 'onlineLobby') this.renderOnlineCharPicker();
+        if (this.screen === 'onlineLobby') {
+          const mySide = this.network.role === 'guest' ? 'p2' : 'p1';
+          this.selectedChars[mySide] = 'suneo';
+          this.renderOnlineCharPicker();
+          this.syncOnlineLobbyState();
+        } else {
+          this.selectedChars[this.charSelectSlot] = 'suneo';
+          if (this.screen === 'charSelect') {
+            this.renderCharSelect();
+          }
+        }
         this.showToast('👑 金光降臨！隱藏角色「小夫」已永久解鎖！', 3400);
       }, 650);
     } else {
@@ -661,6 +673,7 @@ class FluffyTankApp {
       card.className = `char-card${selected ? ' selected' : ''}${locked ? ' locked' : ''}`;
       card.dataset.charId = charId;
       card.setAttribute('aria-disabled', String(locked));
+      if (locked) card.title = '連點 5 下開啟隱藏認證';
       card.innerHTML = `
         <canvas class="char-portrait" width="96" height="96"></canvas>
         <div class="char-card-name">${locked ? '？？？' : def.name}</div>
@@ -740,6 +753,7 @@ class FluffyTankApp {
       btn.className = `online-char-btn${isSelected ? ' selected' : ''}${locked ? ' locked' : ''}`;
       btn.dataset.charId = charId;
       btn.setAttribute('aria-disabled', String(locked));
+      if (locked) btn.title = '連點 5 下開啟隱藏認證';
       btn.textContent = locked ? '？？？' : `${def.skills.basic.icon} ${def.name}`;
       btn.addEventListener('click', () => {
         if (locked) {
