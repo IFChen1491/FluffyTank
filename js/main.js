@@ -59,7 +59,7 @@ import {
   getRoomCodeFromUrl,
 } from './network.js';
 
-export const APP_VERSION = '1.0.2';
+export const APP_VERSION = '1.0.3';
 export const AIM_PREVIEW_TTL_MS = 1600;
 export const AIM_PREVIEW_HOLD_REFRESH_MS = 450;
 
@@ -887,7 +887,9 @@ class FluffyTankApp {
       this.syncOnlineLobbyState();
       this.updateOnlinePeerSummary();
     } else if (this.screen === 'battle' && this.mode === 'online' && this.network.role === 'host' && this.battle) {
-      // Host immediately pushes authoritative snapshot to reconnected guest!
+      // Advance connection aimEpoch once per new DataConnection so both peers
+      // immediately align preview sequence baselines on same-turn reconnect!
+      this.advanceAimEpochForCurrentConnection();
       this.broadcastAuthoritativeSnapshot('reconnect_sync');
       this.showToast('🔗 對手已重新連線，狀態已同步！');
     }
@@ -973,6 +975,8 @@ class FluffyTankApp {
       aimPreview: null,
       remoteAimPreview: null,
       remoteAimSeq: 0,
+      aimEpoch: 1,
+      _lastSyncedConnToken: this.network ? this.network.getActiveConnToken() : 0,
       awaitingHostResolution: false,
       currentShot: null, // tracks active shot metadata
       lastActionSkill: 'basic',
@@ -1113,6 +1117,7 @@ class FluffyTankApp {
       matchId: b.matchId,
       turnSeq: b.turnSeq,
       stateVersion: b.stateVersion,
+      aimEpoch: b.aimEpoch || 1,
       turnCount: b.turnCount,
       theme: b.theme,
       windMax: b.windMax,
@@ -1145,6 +1150,18 @@ class FluffyTankApp {
 
   applyAuthoritativeSnapshot(snap, { forceSync = false } = {}) {
     if (!snap || !snap.matchId) return;
+    if (
+      this.battle &&
+      this.battle.matchId === snap.matchId &&
+      snap.stateVersion === this.battle.stateVersion &&
+      (snap.aimEpoch || 1) === (this.battle.aimEpoch || 1) &&
+      snap.turnSeq === this.battle.turnSeq &&
+      snap.phase === this.battle.phase
+    ) {
+      // Identical snapshot already applied (e.g. rejoin_sync immediately after reconnect_sync)
+      this.dom.disconnectOverlay.classList.add('hidden');
+      return;
+    }
     if (
       !forceSync &&
       this.battle &&
@@ -1205,12 +1222,15 @@ class FluffyTankApp {
       aimPreview: null,
       remoteAimPreview: null,
       remoteAimSeq: 0,
+      aimEpoch: Number.isFinite(snap.aimEpoch) ? snap.aimEpoch : 1,
+      _lastSyncedConnToken: this.network ? this.network.getActiveConnToken() : 0,
       awaitingHostResolution: isInFlightOrResolving,
       currentShot: null,
       lastActionSkill: snap.lastActionSkill || 'basic',
     };
 
     this._aimPreviewSeq = 0;
+    this._lastAimSentPower = -1;
     this.selectedChars.p1 = snap.tanks.p1.charId;
     this.selectedChars.p2 = snap.tanks.p2.charId;
     this.selectedSkill = 'basic';
@@ -1249,6 +1269,7 @@ class FluffyTankApp {
       if (this.network.role === 'host') {
         if (this.screen === 'battle' && this.battle) {
           this.dom.disconnectOverlay.classList.add('hidden');
+          this.advanceAimEpochForCurrentConnection();
           this.broadcastAuthoritativeSnapshot('rejoin_sync');
           this.showToast('🔗 對手已重連，已發送最新對局快照！');
         } else {
@@ -1375,6 +1396,25 @@ class FluffyTankApp {
     if (this.battle.tanks.p2) this.battle.tanks.p2.charging = false;
   }
 
+  advanceAimEpochForCurrentConnection() {
+    const b = this.battle;
+    if (!b || this.mode !== 'online' || this.network.role !== 'host') return;
+    const connToken = this.network.getActiveConnToken();
+    if (connToken && b._lastSyncedConnToken === connToken) return;
+    b._lastSyncedConnToken = connToken;
+    b.aimEpoch = (b.aimEpoch || 1) + 1;
+    b.stateVersion += 1;
+    b.remoteAimSeq = 0;
+    b.remoteAimPreview = null;
+    if (b.aimPreview && b.aimPreview.remote) {
+      b.aimPreview = null;
+    }
+    if (b.tanks.p1) b.tanks.p1.charging = false;
+    if (b.tanks.p2) b.tanks.p2.charging = false;
+    this._aimPreviewSeq = 0;
+    this._lastAimSentPower = -1;
+  }
+
   sendAimPreview(active, tank, angle = 0, power = 0) {
     if (this.mode !== 'online' || !this.network.isConnected() || !this.battle) return;
     if (this.battle.phase !== 'aiming') return;
@@ -1388,6 +1428,7 @@ class FluffyTankApp {
       type: 'aim_preview',
       matchId: this.battle.matchId,
       turnSeq: this.battle.turnSeq,
+      aimEpoch: this.battle.aimEpoch || 1,
       previewSeq: this._aimPreviewSeq,
       side,
       active: Boolean(active),
@@ -1400,13 +1441,17 @@ class FluffyTankApp {
   applyRemoteAimPreview(msg) {
     const b = this.battle;
     if (!b || !msg) return;
-    // Host-authoritative turn validation: reject mismatched matchId, stale turnSeq, wrong phase or wrong side!
+    // Host-authoritative turn & connection-epoch validation:
+    // reject mismatched matchId, stale turnSeq, retired aimEpoch, wrong phase or wrong side!
     if (msg.matchId !== b.matchId) return;
     if (msg.turnSeq !== b.turnSeq) return;
+    const expectedEpoch = b.aimEpoch || 1;
+    if (!Number.isFinite(msg.aimEpoch) || msg.aimEpoch !== expectedEpoch) return;
     if (b.phase !== 'aiming' || b.awaitingHostResolution) return;
     if (msg.side !== b.activeSide) return;
 
-    // Monotonic preview sequence guard: ignore stale or out-of-order packets!
+    // Monotonic preview sequence guard within current (turnSeq, aimEpoch):
+    // ignore stale or out-of-order packets!
     if (!Number.isFinite(msg.previewSeq) || msg.previewSeq <= (b.remoteAimSeq || 0)) {
       return;
     }
@@ -1446,6 +1491,7 @@ class FluffyTankApp {
     b.remoteAimPreview = {
       matchId: msg.matchId,
       turnSeq: msg.turnSeq,
+      aimEpoch: msg.aimEpoch,
       previewSeq: msg.previewSeq,
       side: msg.side,
       active: true,

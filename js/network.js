@@ -877,6 +877,10 @@ export class NetworkManager {
     return Boolean(this.conn && this.conn.open);
   }
 
+  getActiveConnToken() {
+    return this._activeConnToken || 0;
+  }
+
   destroyPeerOnly() {
     this.closeCurrentConnAndInvalidate();
     if (this.peer) {
