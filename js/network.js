@@ -153,10 +153,13 @@ export class NetworkManager {
     this.lastPongAt = 0;
     this.connectTimeoutTimer = null;
     this.hostWaitTimer = null;
+    this.hostCheckInterval = null;
     this.destroyed = false;
 
-    // Attempt / reconnect concurrency guards
+    // Attempt / reconnect concurrency & stale-connection guards
     this.attemptId = 0;
+    this._connSeq = 0;
+    this._activeConnToken = 0;
     this.isReconnecting = false;
     this._activeResolve = null;
     this._simulateSignalFailRuntime = false;
@@ -216,6 +219,24 @@ export class NetworkManager {
     if (this.hostWaitTimer) {
       clearTimeout(this.hostWaitTimer);
       this.hostWaitTimer = null;
+    }
+    if (this.hostCheckInterval) {
+      clearInterval(this.hostCheckInterval);
+      this.hostCheckInterval = null;
+    }
+  }
+
+  closeCurrentConnAndInvalidate() {
+    this._activeConnToken = ++this._connSeq;
+    if (this.conn) {
+      const oldConn = this.conn;
+      this.conn = null;
+      try {
+        oldConn.__fluffyAborted = true;
+        oldConn.close();
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -320,22 +341,15 @@ export class NetworkManager {
       });
 
       localPeer.on('connection', (incoming) => {
-        if (this.destroyed || this.peer !== localPeer) return;
-        // Clear any pending host reconnect timer as soon as guest dials in!
-        if (this.hostWaitTimer) {
-          clearTimeout(this.hostWaitTimer);
-          this.hostWaitTimer = null;
+        if (this.destroyed || this.peer !== localPeer) {
+          try { incoming.close(); } catch { /* ignore */ }
+          return;
         }
-        this.isReconnecting = false;
-        // Replace stale connection when guest rejoins!
+        // IMPORTANT: Do NOT clear hostWaitTimer or isReconnecting here!
+        // The Host reconnect deadline MUST cover the entire WebRTC negotiation
+        // until DataChannel actually reaches 'open' inside bindConnection().
         if (this.conn && this.conn !== incoming) {
-          const oldConn = this.conn;
-          this.conn = null;
-          try {
-            oldConn.close();
-          } catch {
-            // ignore
-          }
+          this.closeCurrentConnAndInvalidate();
         }
         this.bindConnection(incoming, true);
       });
@@ -406,11 +420,7 @@ export class NetworkManager {
     if (myAttempt !== this.attemptId || this.destroyed) return { ok: false, reason: 'aborted' };
 
     // Close any stale data connection before dialing
-    if (this.conn) {
-      const old = this.conn;
-      this.conn = null;
-      try { old.close(); } catch { /* ignore */ }
-    }
+    this.closeCurrentConnAndInvalidate();
 
     const canReusePeer =
       !forceFreshPeer &&
@@ -443,9 +453,7 @@ export class NetworkManager {
       timer = setTimeout(() => {
         if (settled) return;
         if (this.conn && !this.conn.open) {
-          const stalled = this.conn;
-          this.conn = null;
-          try { stalled.close(); } catch { /* ignore */ }
+          this.closeCurrentConnAndInvalidate();
         }
         done({
           ok: false,
@@ -593,14 +601,36 @@ export class NetworkManager {
   }
 
   bindConnection(conn, isHostSide, onOpenCb = null) {
+    const connToken = ++this._connSeq;
+    this._activeConnToken = connToken;
+    conn.__fluffyAborted = false;
     this.conn = conn;
 
+    const isStale = () =>
+      Boolean(conn.__fluffyAborted) ||
+      this.destroyed ||
+      this.conn !== conn ||
+      this._activeConnToken !== connToken;
+
     conn.on('open', () => {
-      if (this.destroyed || this.conn !== conn) return;
+      if (isStale()) {
+        // Late open from a timed-out, cancelled, or superseded attempt MUST NOT revive!
+        try { conn.close(); } catch { /* ignore */ }
+        return;
+      }
       this.isReconnecting = false;
       if (this.hostWaitTimer) {
         clearTimeout(this.hostWaitTimer);
         this.hostWaitTimer = null;
+      }
+      if (this.hostCheckInterval) {
+        clearInterval(this.hostCheckInterval);
+        this.hostCheckInterval = null;
+      }
+      if (isHostSide && this._activeResolve) {
+        const resolveHostWait = this._activeResolve;
+        this._activeResolve = null;
+        try { resolveHostWait(true); } catch { /* ignore */ }
       }
       this.setStatus('connected', `已連線（房間 ${this.roomCode}）`);
       this.startHeartbeat();
@@ -611,7 +641,7 @@ export class NetworkManager {
     });
 
     conn.on('data', (payload) => {
-      if (this.destroyed || this.conn !== conn) return;
+      if (isStale()) return;
       if (!payload || typeof payload !== 'object') return;
 
       if (payload.type === 'ping') {
@@ -641,7 +671,7 @@ export class NetworkManager {
     });
 
     conn.on('close', () => {
-      if (this.destroyed || this.conn !== conn) return;
+      if (isStale()) return;
       this.handleConnectionClosed(
         this.role === 'host'
           ? '對手已斷線，等待對手重新連回房間...'
@@ -650,7 +680,7 @@ export class NetworkManager {
     });
 
     conn.on('error', () => {
-      if (this.destroyed || this.conn !== conn) return;
+      if (isStale()) return;
       this.handleConnectionClosed('資料通道發生中斷，請重新連線或退出房間。');
     });
   }
@@ -660,14 +690,12 @@ export class NetworkManager {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
-    if (this.conn) {
-      const old = this.conn;
-      this.conn = null;
-      try {
-        old.close();
-      } catch {
-        // ignore
-      }
+    this.closeCurrentConnAndInvalidate();
+    // If Host is actively waiting within its bounded reconnect window,
+    // a failed negotiating incoming conn should NOT prematurely end the wait timer
+    // unless already connected before; keep status clean if not reconnecting.
+    if (this.role === 'host' && this.isReconnecting && this.hostWaitTimer) {
+      return;
     }
     this.isReconnecting = false;
     this.setStatus('disconnected', reason);
@@ -730,31 +758,37 @@ export class NetworkManager {
           this.setStatus('waiting', `房間 ${this.roomCode} 保持開啟，等待對手重連（最多等待 9 秒）...`);
         }
 
-        // Bounded wait for guest to connect back so Host UI NEVER hangs forever!
+        // Bounded wait covering FULL negotiation until DataChannel reaches 'open'!
         return new Promise((resolve) => {
+          let settled = false;
           const finish = (ok) => {
-            clearTimeout(this.hostWaitTimer);
-            this.hostWaitTimer = null;
+            if (settled) return;
+            settled = true;
+            if (this.hostWaitTimer) {
+              clearTimeout(this.hostWaitTimer);
+              this.hostWaitTimer = null;
+            }
+            if (this.hostCheckInterval) {
+              clearInterval(this.hostCheckInterval);
+              this.hostCheckInterval = null;
+            }
             this.isReconnecting = false;
             if (this._activeResolve === finish) this._activeResolve = null;
             resolve(ok);
           };
           this._activeResolve = finish;
 
-          const checkConnected = setInterval(() => {
+          this.hostCheckInterval = setInterval(() => {
             if (myAttempt !== this.attemptId || this.destroyed) {
-              clearInterval(checkConnected);
               finish(false);
               return;
             }
             if (this.isConnected()) {
-              clearInterval(checkConnected);
               finish(true);
             }
-          }, 150);
+          }, 120);
 
           this.hostWaitTimer = setTimeout(() => {
-            clearInterval(checkConnected);
             if (myAttempt !== this.attemptId || this.destroyed) {
               finish(false);
               return;
@@ -763,10 +797,18 @@ export class NetworkManager {
               finish(true);
               return;
             }
-            this.setStatus(
-              'disconnected',
-              `房間 ${this.roomCode} 仍保持開啟，但尚未收到對手重連；可再按「重新連線」或「退出房間」。`
-            );
+            // Deadline exceeded before DataChannel opened!
+            // Abort & invalidate any stalled half-open incoming DataConnection
+            // so a late 'open' event can NEVER resurrect it!
+            if (this.conn && !this.conn.open) {
+              this.closeCurrentConnAndInvalidate();
+            }
+            this.isReconnecting = false;
+            const timeoutMsg = `房間 ${this.roomCode} 仍保持開啟，但 9 秒內未完成通道建立；可再按「重新連線」或「退出房間」。`;
+            this.setStatus('disconnected', timeoutMsg);
+            if (this.callbacks.onPeerDisconnected) {
+              this.callbacks.onPeerDisconnected({ role: 'host', reason: timeoutMsg });
+            }
             finish(false);
           }, 9000);
         });
@@ -796,11 +838,7 @@ export class NetworkManager {
   }
 
   destroyPeerOnly() {
-    if (this.conn) {
-      const oldConn = this.conn;
-      this.conn = null;
-      try { oldConn.close(); } catch { /* ignore */ }
-    }
+    this.closeCurrentConnAndInvalidate();
     if (this.peer) {
       const oldPeer = this.peer;
       this.peer = null;

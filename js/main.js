@@ -59,7 +59,9 @@ import {
   getRoomCodeFromUrl,
 } from './network.js';
 
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.2';
+export const AIM_PREVIEW_TTL_MS = 1600;
+export const AIM_PREVIEW_HOLD_REFRESH_MS = 450;
 
 class FluffyTankApp {
   constructor() {
@@ -1440,6 +1442,7 @@ class FluffyTankApp {
       blocks: b.blocks,
     });
 
+    const now = performance.now();
     b.remoteAimPreview = {
       matchId: msg.matchId,
       turnSeq: msg.turnSeq,
@@ -1449,6 +1452,8 @@ class FluffyTankApp {
       angle: msg.angle,
       power: clampedPower,
       skillId: msg.skillId || 'basic',
+      receivedAt: now,
+      expiresAt: now + AIM_PREVIEW_TTL_MS,
     };
     b.aimPreview = {
       charId: tank.charId,
@@ -1458,6 +1463,21 @@ class FluffyTankApp {
       remote: true,
       points,
     };
+  }
+
+  expireRemoteAimPreview() {
+    const b = this.battle;
+    if (!b || !b.remoteAimPreview) return;
+    const expiredSide = b.remoteAimPreview.side;
+    b.remoteAimPreview = null;
+    if (b.aimPreview && b.aimPreview.remote) {
+      b.aimPreview = null;
+    }
+    if (expiredSide && b.tanks[expiredSide]) {
+      b.tanks[expiredSide].charging = false;
+    }
+    // Intentionally preserve b.remoteAimSeq so delayed/replayed stale packets
+    // with <= previewSeq or old turnSeq CANNOT resurrect the expired preview!
   }
 
   validateSkillChoice(tank, desiredSkill) {
@@ -2063,6 +2083,23 @@ class FluffyTankApp {
     // Update non-gameplay visual timers
     if (b.shakeTimer > 0) b.shakeTimer = Math.max(0, b.shakeTimer - frameDt);
     if (b.blizzardTimer > 0) b.blizzardTimer = Math.max(0, b.blizzardTimer - frameDt);
+
+    // Online remote aim_preview bounded TTL expiration & local hold-refresh heartbeat
+    if (this.mode === 'online' && b.phase === 'aiming') {
+      const nowMs = performance.now();
+      if (b.remoteAimPreview && nowMs >= b.remoteAimPreview.expiresAt) {
+        this.expireRemoteAimPreview();
+      }
+      if (
+        this.drag.active &&
+        b.aimPreview &&
+        !b.aimPreview.remote &&
+        this.network.isConnected() &&
+        nowMs - this._lastAimSync >= AIM_PREVIEW_HOLD_REFRESH_MS
+      ) {
+        this.sendAimPreview(true, b.tanks[b.activeSide], this.drag.angle, this.drag.power);
+      }
+    }
 
     for (const side of ['p1', 'p2']) {
       const t = b.tanks[side];
