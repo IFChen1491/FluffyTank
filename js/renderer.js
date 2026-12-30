@@ -825,7 +825,7 @@ export class GameRenderer {
 
     // Draw prediction dotted line during active aiming (local or synced remote)
     if (state.aimPreview && state.aimPreview.points && state.aimPreview.points.length > 1) {
-      this.drawPredictionLine(ctx, state.aimPreview.points, state.aimPreview.charId);
+      this.drawPredictionLine(ctx, state.aimPreview, state.time);
       if (state.aimPreview.remote && state.aimPreview.side && state.tanks[state.aimPreview.side]) {
         this.drawRemoteAimBadge(ctx, state.tanks[state.aimPreview.side], state.aimPreview);
       }
@@ -1138,13 +1138,31 @@ export class GameRenderer {
     ctx.restore();
   }
 
-  drawPredictionLine(ctx, points, charId) {
+  drawPredictionLine(ctx, aimPreview, time = 0) {
+    const points = Array.isArray(aimPreview) ? aimPreview : aimPreview.points;
+    const charId = Array.isArray(aimPreview) ? 'penguin' : aimPreview.charId;
+    const precision = !Array.isArray(aimPreview) && Boolean(aimPreview.precision) && !aimPreview.remote;
+    const impact = !Array.isArray(aimPreview) ? aimPreview.impact : null;
+    const hitsEnemy = !Array.isArray(aimPreview) && Boolean(aimPreview.hitsEnemy);
+    const splashHitsEnemy = !Array.isArray(aimPreview) && Boolean(aimPreview.splashHitsEnemy);
+    const aoeRadius = !Array.isArray(aimPreview) ? (aimPreview.aoeRadius || 46) : 46;
+    const beamXs = !Array.isArray(aimPreview) ? aimPreview.beamXs : null;
+    const frozen = !Array.isArray(aimPreview) && Boolean(aimPreview.frozen);
+
     ctx.save();
-    const color = charId === 'suneo' ? '#ffd23f' : charId === 'penguin' ? '#49b6ff' : '#ffffff';
+    let color = charId === 'suneo' ? '#ffd23f' : charId === 'penguin' ? '#49b6ff' : '#ffffff';
+    if (precision && hitsEnemy) color = '#ff595e';
+    else if (precision && splashHitsEnemy) color = '#ffbe3d';
+
     for (let i = 1; i < points.length; i++) {
       const p = points[i];
-      const alpha = Math.max(0.18, 1 - i / (points.length + 4));
-      const r = Math.max(2.4, 5.2 - (i / points.length) * 2.4);
+      const frac = i / points.length;
+      const alpha = precision
+        ? Math.max(0.58, 0.96 - frac * 0.34)
+        : Math.max(0.18, 1 - i / (points.length + 4));
+      const r = precision
+        ? Math.max(3.0, 4.8 - frac * 1.4)
+        : Math.max(2.4, 5.2 - frac * 2.4);
       ctx.fillStyle = color;
       ctx.strokeStyle = OUTLINE;
       ctx.globalAlpha = alpha;
@@ -1154,6 +1172,138 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
     }
+
+    // Precision landing reticle, AoE blast ring, orbital beam preview & hit lock badge
+    if (precision && impact) {
+      ctx.globalAlpha = 1;
+      const pulse = 1 + Math.sin(time * 9) * 0.08;
+      const reticleColor = hitsEnemy ? '#ff3b30' : splashHitsEnemy ? '#ff9f1c' : '#2ec4b6';
+
+      // Vertical orbital laser preview columns for Suneo's beacon / twin laser
+      if (Array.isArray(beamXs) && beamXs.length > 0) {
+        for (const bx of beamXs) {
+          ctx.save();
+          ctx.fillStyle = hitsEnemy || splashHitsEnemy
+            ? 'rgba(255, 210, 63, 0.24)'
+            : 'rgba(255, 224, 102, 0.14)';
+          ctx.fillRect(bx - 24, -40, 48, WORLD_H + 80);
+          ctx.strokeStyle = 'rgba(255, 210, 63, 0.8)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([8, 6]);
+          ctx.beginPath();
+          ctx.moveTo(bx, -40);
+          ctx.lineTo(bx, impact.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
+      }
+
+      // Translucent blast radius circle
+      if (aoeRadius > 0) {
+        ctx.save();
+        ctx.fillStyle = hitsEnemy
+          ? 'rgba(255, 59, 48, 0.18)'
+          : splashHitsEnemy
+            ? 'rgba(255, 159, 28, 0.16)'
+            : 'rgba(255, 255, 255, 0.14)';
+        ctx.strokeStyle = reticleColor;
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.arc(impact.x, impact.y, aoeRadius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      // Crosshair target ring at exact impact coordinate
+      ctx.save();
+      ctx.translate(impact.x, impact.y);
+      ctx.scale(pulse, pulse);
+
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 5.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = reticleColor;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, 15, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Crosshair ticks
+      const tickIn = 7;
+      const tickOut = 22;
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 4.6;
+      ctx.beginPath();
+      ctx.moveTo(-tickOut, 0); ctx.lineTo(-tickIn, 0);
+      ctx.moveTo(tickIn, 0); ctx.lineTo(tickOut, 0);
+      ctx.moveTo(0, -tickOut); ctx.lineTo(0, -tickIn);
+      ctx.moveTo(0, tickIn); ctx.lineTo(0, tickOut);
+      ctx.stroke();
+
+      ctx.strokeStyle = reticleColor;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-tickOut, 0); ctx.lineTo(-tickIn, 0);
+      ctx.moveTo(tickIn, 0); ctx.lineTo(tickOut, 0);
+      ctx.moveTo(0, -tickOut); ctx.lineTo(0, -tickIn);
+      ctx.moveTo(0, tickIn); ctx.lineTo(0, tickOut);
+      ctx.stroke();
+
+      // Center dot
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Compact lock-on status label above reticle
+      let badgeText = null;
+      let badgeBg = 'rgba(61, 37, 30, 0.88)';
+      let badgeFg = '#fff8dc';
+      if (frozen) {
+        badgeText = hitsEnemy || splashHitsEnemy ? '❄️ 結冰偏移・近敵' : '❄️ 結冰偏移';
+        badgeBg = 'rgba(34, 96, 138, 0.92)';
+        badgeFg = '#dff6ff';
+      } else if (hitsEnemy) {
+        badgeText = '🎯 鎖定命中！';
+        badgeBg = 'rgba(208, 36, 44, 0.94)';
+        badgeFg = '#fff6c2';
+      } else if (splashHitsEnemy) {
+        badgeText = '💥 波及命中';
+        badgeBg = 'rgba(196, 108, 12, 0.92)';
+        badgeFg = '#fff9df';
+      }
+
+      if (badgeText) {
+        ctx.save();
+        ctx.font = '900 13px "Nunito", "Noto Sans TC", sans-serif';
+        const tw = ctx.measureText(badgeText).width + 18;
+        const bx = Math.max(12, Math.min(WORLD_W - tw - 12, impact.x - tw * 0.5));
+        const by = Math.max(24, impact.y - 52);
+        ctx.fillStyle = badgeBg;
+        ctx.strokeStyle = OUTLINE;
+        ctx.lineWidth = 2.4;
+        roundRectPath(ctx, bx, by, tw, 24, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = badgeFg;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(badgeText, bx + tw * 0.5, by + 12);
+        ctx.restore();
+      }
+    }
+
     ctx.restore();
   }
 
@@ -1447,7 +1597,7 @@ export class GameRenderer {
     ctx.stroke();
 
     // Power & angle floating badge
-    const label = `${Math.round(power * 100)}% · ${Math.round(angleDeg)}°`;
+    const label = `${Math.round(power * 100)}% · ${angleDeg.toFixed(1)}°`;
     ctx.font = 'bold 13px "Nunito", "Noto Sans TC", sans-serif';
     const tw = ctx.measureText(label).width + 18;
     const bx = startX - tw * 0.5;

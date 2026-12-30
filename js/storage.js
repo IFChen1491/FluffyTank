@@ -12,6 +12,7 @@ export function createDefaultSave() {
     version: 1,
     suneoUnlocked: false,
     muted: false,
+    precisionAim: true,
     totalWins: 0,
     totalLosses: 0,
     charUsage: {
@@ -37,6 +38,7 @@ function mergeSave(raw) {
 
   base.suneoUnlocked = Boolean(raw.suneoUnlocked);
   base.muted = Boolean(raw.muted);
+  base.precisionAim = raw.precisionAim === undefined ? true : Boolean(raw.precisionAim);
   base.totalWins = Number.isFinite(raw.totalWins) ? Math.max(0, Math.floor(raw.totalWins)) : 0;
   base.totalLosses = Number.isFinite(raw.totalLosses) ? Math.max(0, Math.floor(raw.totalLosses)) : 0;
 
@@ -107,6 +109,12 @@ export function setSuneoUnlocked(unlocked = true) {
 export function setMutedPreference(muted) {
   const data = loadSave();
   data.muted = Boolean(muted);
+  return saveData(data);
+}
+
+export function setPrecisionAimPreference(enabled) {
+  const data = loadSave();
+  data.precisionAim = Boolean(enabled);
   return saveData(data);
 }
 

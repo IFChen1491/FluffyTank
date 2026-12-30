@@ -14,12 +14,13 @@ import {
   clampHp,
   getCharacter,
   createTankState,
-} from './characters.js';
+} from './characters.js?v=1.0.7';
 import {
   WORLD_W,
   WORLD_H,
   FIXED_DT,
   TANK_RADIUS,
+  PRECISION_PREDICT_STEPS,
   generateTerrain,
   getTerrainY,
   carveCrater,
@@ -33,33 +34,35 @@ import {
   pointHitsBlock,
   pointHitsTank,
   predictTrajectory,
+  predictTrajectoryDetailed,
   settleBlocksOnTerrain,
   clampTankPosition,
   dragDeltaToAim,
   computeAiShot,
-} from './physics.js';
-import { GameRenderer, renderCharacterPortrait } from './renderer.js';
-import { AudioEngine } from './audio.js';
+} from './physics.js?v=1.0.7';
+import { GameRenderer, renderCharacterPortrait } from './renderer.js?v=1.0.7';
+import { AudioEngine } from './audio.js?v=1.0.7';
 import {
   loadSave,
   setSuneoUnlocked,
   setMutedPreference,
+  setPrecisionAimPreference,
   recordMatchResult,
   getMostUsedCharacter,
   exportSaveJson,
   resetSave,
   saveOnlineSession,
   loadOnlineSession,
-} from './storage.js';
+} from './storage.js?v=1.0.7';
 import {
   NetworkManager,
   normalizeRoomCode,
   isValidRoomCode,
   buildInviteUrl,
   getRoomCodeFromUrl,
-} from './network.js';
+} from './network.js?v=1.0.7';
 
-export const APP_VERSION = '1.0.6';
+export const APP_VERSION = '1.0.7';
 export const AIM_PREVIEW_TTL_MS = 1600;
 export const AIM_PREVIEW_HOLD_REFRESH_MS = 450;
 
@@ -67,6 +70,7 @@ class FluffyTankApp {
   constructor() {
     this.save = loadSave();
     this.audio = new AudioEngine(this.save.muted);
+    this.precisionAim = this.save.precisionAim !== false;
     this.screen = 'title'; // title | stageSelect | charSelect | onlineLobby | battle | result
     this.mode = 'pve'; // pve | hotseat | online
     this.selectedStageId = 1;
@@ -126,6 +130,7 @@ class FluffyTankApp {
     this.renderer = new GameRenderer(this.dom.battleCanvas);
     this.bindEvents();
     this.updateMuteButtons();
+    this.updatePrecisionAimButton();
     this.checkPortraitHint();
     this.showScreen('title');
 
@@ -214,6 +219,7 @@ class FluffyTankApp {
       hudTurnText: $('hud-turn-text'),
       hudWindText: $('hud-wind-text'),
       hudStageTag: $('hud-stage-tag'),
+      btnBattleAim: $('btn-battle-aim'),
       btnBattleMute: $('btn-battle-mute'),
       btnBattleMenu: $('btn-battle-menu'),
       splitHintBanner: $('split-hint-banner'),
@@ -389,7 +395,22 @@ class FluffyTankApp {
       this.showScreen('title');
     });
 
-    // Battle top menu
+    // Battle top menu & precision aim toggle
+    if (this.dom.btnBattleAim) {
+      this.dom.btnBattleAim.addEventListener('pointerdown', (e) => e.stopPropagation());
+      this.dom.btnBattleAim.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.precisionAim = !this.precisionAim;
+        this.save = setPrecisionAimPreference(this.precisionAim);
+        this.updatePrecisionAimButton();
+        this.audio.playDing();
+        this.showToast(
+          this.precisionAim
+            ? '🎯 精準瞄準：開（顯示完整彈道、落點準星與爆炸範圍）'
+            : '🎯 精準瞄準：關（經典短預測線）'
+        );
+      });
+    }
     this.dom.btnBattleMenu.addEventListener('click', () => {
       this.audio.playDing();
       this.exitBattleToHome();
@@ -474,7 +495,9 @@ class FluffyTankApp {
     this.dom.btnResetConfirmYes.addEventListener('click', () => {
       this.save = resetSave();
       this.audio.setMuted(this.save.muted);
+      this.precisionAim = this.save.precisionAim !== false;
       this.updateMuteButtons();
+      this.updatePrecisionAimButton();
       this.dom.modalResetConfirm.classList.add('hidden');
       this.renderStatsModal();
       this.showToast('已重置所有戰績與解鎖資料');
@@ -514,6 +537,15 @@ class FluffyTankApp {
       btn.setAttribute('aria-pressed', String(muted));
       btn.title = muted ? '解除靜音' : '靜音';
     }
+  }
+
+  updatePrecisionAimButton() {
+    const btn = this.dom.btnBattleAim;
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String(this.precisionAim));
+    btn.title = this.precisionAim
+      ? '精準瞄準：開（點擊切換經典短預測線）'
+      : '精準瞄準：關（點擊開啟完整落點準星）';
   }
 
   showToast(msg, duration = 2600) {
@@ -1664,6 +1696,10 @@ class FluffyTankApp {
     this.audio.ensureContext();
   }
 
+  getMaxDragPx(rect) {
+    return Math.max(150, Math.min(230, Math.min(rect.width, rect.height) * 0.36));
+  }
+
   onCanvasPointerMove(e) {
     if (!this.drag.active || e.pointerId !== this.drag.pointerId || !this.battle) return;
     e.preventDefault();
@@ -1673,7 +1709,7 @@ class FluffyTankApp {
 
     const dx = this.drag.curX - this.drag.startX;
     const dy = this.drag.curY - this.drag.startY;
-    const maxDragPx = Math.max(110, Math.min(180, Math.min(rect.width, rect.height) * 0.28));
+    const maxDragPx = this.getMaxDragPx(rect);
     const aim = dragDeltaToAim(dx, dy, maxDragPx);
 
     const tank = this.battle.tanks[this.battle.activeSide];
@@ -1694,7 +1730,7 @@ class FluffyTankApp {
     tank.aimAngle = aim.angle;
     tank.facing = Math.cos(aim.angle) >= 0 ? 1 : -1;
 
-    const points = predictTrajectory({
+    const pred = predictTrajectoryDetailed({
       tank,
       charDef,
       aimAngle: aim.angle,
@@ -1702,6 +1738,9 @@ class FluffyTankApp {
       wind: this.battle.wind,
       terrain: this.battle.terrain,
       blocks: this.battle.blocks,
+      tanks: this.battle.tanks,
+      skillId: this.selectedSkill,
+      precision: this.precisionAim,
     });
 
     this.battle.aimPreview = {
@@ -1710,7 +1749,14 @@ class FluffyTankApp {
       angle: aim.angle,
       power: aim.power,
       remote: false,
-      points,
+      precision: this.precisionAim,
+      points: pred.points,
+      impact: pred.impact,
+      hitsEnemy: pred.hitsEnemy,
+      splashHitsEnemy: pred.splashHitsEnemy,
+      aoeRadius: pred.aoeRadius,
+      beamXs: pred.beamXs,
+      frozen: pred.frozen,
     };
 
     if (this.mode === 'online' && this.network.isConnected()) {
@@ -1738,7 +1784,7 @@ class FluffyTankApp {
     const dx = this.drag.curX - this.drag.startX;
     const dy = this.drag.curY - this.drag.startY;
     const rect = this.dom.battleCanvas.getBoundingClientRect();
-    const maxDragPx = Math.max(110, Math.min(180, Math.min(rect.width, rect.height) * 0.28));
+    const maxDragPx = this.getMaxDragPx(rect);
     const aim = dragDeltaToAim(dx, dy, maxDragPx);
 
     const activeSide = this.battle.activeSide;
@@ -1946,8 +1992,8 @@ class FluffyTankApp {
     // 3) Orange Cat Awakening: 暴食大橘砸地 (Sky-drop colossal can + deep crater + heal 25!)
     if (tank.charId === 'orange' && skillId === 'awakening') {
       this.healTank(tank, skillDef.healSelf || 25);
-      // Compute target X from player's aim vector (or clamp nicely around predicted landing)
-      const pts = predictTrajectory({
+      // Compute target X from player's aim vector (matches precision reticle 100%)
+      const pred = predictTrajectoryDetailed({
         tank,
         charDef,
         aimAngle: finalAngle,
@@ -1955,9 +2001,11 @@ class FluffyTankApp {
         wind: b.wind,
         terrain: b.terrain,
         blocks: b.blocks,
-        steps: 120,
+        skillId: 'awakening',
+        precision: true,
+        steps: PRECISION_PREDICT_STEPS,
       });
-      const lastPt = pts[pts.length - 1] || { x: enemy.x };
+      const lastPt = pred.impact || pred.points[pred.points.length - 1] || { x: enemy.x };
       const dropX = Math.max(70, Math.min(WORLD_W - 70, lastPt.x));
 
       this.audio.playChirp(0.65);
@@ -1991,7 +2039,7 @@ class FluffyTankApp {
     // 4) Suneo Awakening: 皇者領域・雙星天罰 (Twin golden orbital lasers + heal 30!)
     if (tank.charId === 'suneo' && skillId === 'awakening') {
       this.healTank(tank, skillDef.healSelf || 30);
-      const pts = predictTrajectory({
+      const pred = predictTrajectoryDetailed({
         tank,
         charDef,
         aimAngle: finalAngle,
@@ -1999,9 +2047,12 @@ class FluffyTankApp {
         wind: 0,
         terrain: b.terrain,
         blocks: b.blocks,
-        steps: 130,
+        skillId: 'awakening',
+        precision: true,
+        steps: PRECISION_PREDICT_STEPS,
       });
-      const centerX = Math.max(100, Math.min(WORLD_W - 100, (pts[pts.length - 1]?.x) ?? enemy.x));
+      const lastPt = pred.impact || pred.points[pred.points.length - 1];
+      const centerX = Math.max(100, Math.min(WORLD_W - 100, (lastPt?.x) ?? enemy.x));
       const beamXs = [
         Math.max(60, centerX - 42),
         Math.min(WORLD_W - 60, centerX + 42),

@@ -214,11 +214,14 @@ export function pointHitsTank(x, y, tank, pad = 6) {
   return dx * dx + dy * dy <= r * r;
 }
 
+export const PRECISION_PREDICT_STEPS = 240;
+
 /**
- * Computes predicted dotted trajectory using the exact same launch and step
- * math as live projectiles, ensuring 0-divergence parity.
+ * Computes predicted trajectory AND exact impact/hit metadata using the exact
+ * same launch, physics integrator, and collision padding as live projectiles,
+ * ensuring 0-divergence parity between aim reticle and live shots.
  */
-export function predictTrajectory({
+export function predictTrajectoryDetailed({
   tank,
   charDef,
   aimAngle,
@@ -226,11 +229,28 @@ export function predictTrajectory({
   wind,
   terrain,
   blocks,
+  tanks = null,
+  skillId = 'basic',
+  precision = true,
   steps = null,
 }) {
+  const skillDef = charDef.skills?.[skillId] || charDef.skills?.basic || {};
+  const isAwkTwinLaser = charDef.id === 'suneo' && skillId === 'awakening';
+  const isAwkSkyDrop = charDef.id === 'orange' && skillId === 'awakening';
+  const isBeaconLaser = Boolean(skillDef.beaconLaser);
+  const isFullScreen = Boolean(skillDef.fullScreen);
+  const isHomingOrbs = Boolean(skillDef.homingOrbs);
+
   const muzzle = getMuzzlePosition(tank, aimAngle);
   const vel = computeLaunchVelocity(charDef, aimAngle, power, tank.frozen);
-  const maxSteps = steps ?? charDef.predictSteps;
+  const effectiveWind = isAwkTwinLaser ? 0 : wind;
+  const maxSteps = steps ?? (precision ? PRECISION_PREDICT_STEPS : charDef.predictSteps);
+
+  const projRadius = charDef.id === 'orange' && skillId === 'signature' ? 14 : 8.5;
+  const tankPad = projRadius > 12 ? 10 : 4;
+  const enemySide = tank.side === 'p1' ? 'p2' : 'p1';
+  const enemyTank = tanks?.[enemySide] || null;
+  const aoeRadius = skillDef.radius || 46;
 
   const sim = {
     x: muzzle.x,
@@ -242,29 +262,136 @@ export function predictTrajectory({
     age: 0,
   };
 
+  const sampleStride = maxSteps > 100 ? 3 : 2;
   const points = [{ x: sim.x, y: sim.y, tick: 0 }];
+  let impact = null;
+
   for (let i = 1; i <= maxSteps; i++) {
-    stepProjectile(sim, wind, FIXED_DT);
-    if (i % 2 === 0 || i === maxSteps) {
+    stepProjectile(sim, effectiveWind, FIXED_DT);
+    if (i % sampleStride === 0 || i === maxSteps) {
       points.push({ x: sim.x, y: sim.y, tick: i });
     }
-    if (sim.x < -60 || sim.x > WORLD_W + 60 || sim.y > WORLD_H + 60) {
+
+    if (sim.x < -120 || sim.x > WORLD_W + 120 || sim.y > WORLD_H + 120) {
+      impact = { kind: 'oob', x: sim.x, y: sim.y, tick: i };
       break;
     }
-    // Stop preview at terrain or solid block
-    if (sim.x >= 0 && sim.x <= WORLD_W && sim.y >= getTerrainY(terrain, sim.x)) {
-      break;
-    }
-    let blocked = false;
-    for (const blk of blocks) {
-      if (pointHitsBlock(sim.x, sim.y, blk, 2)) {
-        blocked = true;
+
+    // 1) Tank collision (exact same order & padding as detectProjectileCollision)
+    if (tanks && !isAwkSkyDrop && !isAwkTwinLaser) {
+      let hitTankSide = null;
+      for (const side of ['p1', 'p2']) {
+        const target = tanks[side];
+        if (!target || target.hp <= 0) continue;
+        if (side === tank.side && sim.age < 14) continue;
+        if (pointHitsTank(sim.x, sim.y, target, tankPad)) {
+          hitTankSide = side;
+          break;
+        }
+      }
+      if (hitTankSide) {
+        impact = { kind: 'tank', side: hitTankSide, x: sim.x, y: sim.y, tick: i };
         break;
       }
     }
-    if (blocked) break;
+
+    // 2) Block collision (exact pad = 3 as detectProjectileCollision)
+    let hitBlock = null;
+    for (const blk of blocks) {
+      if (pointHitsBlock(sim.x, sim.y, blk, 3)) {
+        hitBlock = blk;
+        break;
+      }
+    }
+    if (hitBlock) {
+      impact = { kind: 'block', blockType: hitBlock.type, x: sim.x, y: sim.y, tick: i };
+      break;
+    }
+
+    // 3) Terrain collision
+    if (sim.x >= 0 && sim.x <= WORLD_W && sim.y >= getTerrainY(terrain, sim.x)) {
+      const ty = getTerrainY(terrain, sim.x);
+      impact = { kind: 'terrain', x: sim.x, y: ty, tick: i };
+      break;
+    }
   }
-  return points;
+
+  // Ensure exact impact coordinate is the final point
+  if (impact && impact.kind !== 'oob') {
+    const last = points[points.length - 1];
+    if (!last || Math.hypot(last.x - impact.x, last.y - impact.y) > 0.5) {
+      points.push({ x: impact.x, y: impact.y, tick: impact.tick });
+    }
+  }
+
+  // Evaluate whether enemy tank will be directly hit or caught in blast/beam radius
+  let hitsEnemy = false;
+  let splashHitsEnemy = false;
+  let beamXs = null;
+
+  if (impact && impact.kind !== 'oob' && enemyTank && enemyTank.hp > 0) {
+    if (isFullScreen) {
+      hitsEnemy = true;
+      splashHitsEnemy = true;
+    } else if (isAwkTwinLaser) {
+      const cx = Math.max(100, Math.min(WORLD_W - 100, impact.x));
+      beamXs = [Math.max(60, cx - 42), Math.min(WORLD_W - 60, cx + 42)];
+      for (const bx of beamXs) {
+        const hDist = Math.abs(enemyTank.x - bx);
+        if (hDist <= 34) hitsEnemy = true;
+        if (hDist <= aoeRadius) splashHitsEnemy = true;
+      }
+    } else if (isBeaconLaser) {
+      beamXs = [impact.x];
+      const hDist = Math.abs(enemyTank.x - impact.x);
+      if (hDist <= 34) hitsEnemy = true;
+      if (hDist <= aoeRadius) splashHitsEnemy = true;
+    } else if (isAwkSkyDrop) {
+      const dropX = Math.max(70, Math.min(WORLD_W - 70, impact.x));
+      const dropY = getTerrainY(terrain, dropX);
+      impact = { ...impact, x: dropX, y: dropY };
+      const dist = Math.hypot(enemyTank.x - dropX, enemyTank.y - 18 - dropY);
+      if (dist <= TANK_RADIUS + 10) hitsEnemy = true;
+      if (dist <= aoeRadius + TANK_RADIUS) splashHitsEnemy = true;
+    } else {
+      if (impact.kind === 'tank' && impact.side === enemySide) {
+        hitsEnemy = true;
+        splashHitsEnemy = true;
+      } else {
+        const dist = Math.hypot(enemyTank.x - impact.x, enemyTank.y - 18 - impact.y);
+        if (dist <= aoeRadius + TANK_RADIUS) {
+          splashHitsEnemy = true;
+        }
+      }
+    }
+  } else if (impact && impact.kind !== 'oob') {
+    if (isAwkTwinLaser) {
+      const cx = Math.max(100, Math.min(WORLD_W - 100, impact.x));
+      beamXs = [Math.max(60, cx - 42), Math.min(WORLD_W - 60, cx + 42)];
+    } else if (isBeaconLaser) {
+      beamXs = [impact.x];
+    }
+  }
+
+  return {
+    points,
+    impact: impact && impact.kind !== 'oob' ? impact : null,
+    hitsEnemy,
+    splashHitsEnemy,
+    aoeRadius,
+    beamXs,
+    isFullScreen,
+    isHomingOrbs,
+    frozen: Boolean(tank.frozen),
+  };
+}
+
+/**
+ * Computes predicted dotted trajectory using the exact same launch and step
+ * math as live projectiles, ensuring 0-divergence parity.
+ */
+export function predictTrajectory(opts) {
+  return predictTrajectoryDetailed({ ...opts, precision: false }).points;
 }
 
 /**

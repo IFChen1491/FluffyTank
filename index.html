@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffecd1">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23ffecd1'/%3E%3Ccircle cx='32' cy='28' r='16' fill='%2373c2f5' stroke='%233d251e' stroke-width='4'/%3E%3Crect x='10' y='38' width='44' height='14' rx='7' fill='%23ff7b54' stroke='%233d251e' stroke-width='4'/%3E%3C/svg%3E">
   <title>毛球戰車大作戰｜Fluffy Tank</title>
-  <link rel="stylesheet" href="./style.css?v=1.0.6">
+  <link rel="stylesheet" href="./style.css?v=1.0.7">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -26,7 +26,7 @@
     <!-- ==================== SCREEN 1: TITLE ==================== -->
     <section id="screen-title" class="screen screen-menu">
       <div class="menu-topbar">
-        <span class="version-pill">v1.0.6 · 純前端靜態版</span>
+        <span class="version-pill">v1.0.7 · 純前端靜態版</span>
         <button id="btn-title-mute" type="button" class="btn btn-icon" aria-label="靜音切換" aria-pressed="false">🔊</button>
       </div>
 
@@ -178,6 +178,7 @@
         </div>
 
         <div class="hud-utils">
+          <button id="btn-battle-aim" type="button" class="btn btn-icon btn-hud btn-aim-toggle" aria-label="精準瞄準切換" aria-pressed="true" title="精準瞄準：開（顯示完整落點）">🎯</button>
           <button id="btn-battle-mute" type="button" class="btn btn-icon btn-hud" aria-label="靜音切換" aria-pressed="false">🔊</button>
           <button id="btn-battle-menu" type="button" class="btn btn-icon btn-hud" aria-label="返回主選單" title="返回主選單">🏠</button>
         </div>
@@ -281,6 +282,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/main.js?v=1.0.6"></script>
+  <script type="module" src="./js/main.js?v=1.0.7"></script>
 </body>
 </html>
