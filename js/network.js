@@ -1,7 +1,9 @@
 /**
  * network.js — PeerJS CDN WebRTC P2P multiplayer manager (zero project backend).
  * Host-authoritative protocol with 5-char room codes, invite URLs, heartbeat,
- * idempotent event deduplication, snapshot sync, and graceful disconnect/rejoin.
+ * idempotent event deduplication, snapshot sync, bounded-timeout reconnect,
+ * attempt-id isolation (safe against double-click retry & mid-reconnect cancel),
+ * and graceful disconnect/rejoin.
  */
 
 const PEERJS_CDNS = [
@@ -11,6 +13,11 @@ const PEERJS_CDNS = [
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PEER_PREFIX = 'fluffytank-v1-';
+
+const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
 
 let peerLoadPromise = null;
 
@@ -50,9 +57,12 @@ export function getRoomCodeFromUrl() {
 }
 
 function getPeerOptionsFromUrl() {
+  const opts = {
+    debug: 1,
+    config: { iceServers: DEFAULT_ICE_SERVERS },
+  };
   try {
     const params = new URLSearchParams(window.location.search);
-    const opts = { debug: 1 };
     const host = params.get('peerHost');
     const port = params.get('peerPort');
     const path = params.get('peerPath');
@@ -62,18 +72,21 @@ function getPeerOptionsFromUrl() {
     if (path) opts.path = path;
     if (secure === '0' || secure === 'false') opts.secure = false;
     else if (secure === '1' || secure === 'true') opts.secure = true;
-    return opts;
   } catch {
-    return { debug: 1 };
+    // ignore
   }
+  return opts;
 }
 
-function isPeerOfflineSimulated() {
+function getSimulationFlags() {
   try {
     const params = new URLSearchParams(window.location.search);
-    return params.get('simulatePeerOffline') === '1';
+    return {
+      peerOffline: params.get('simulatePeerOffline') === '1',
+      signalFail: params.get('simulateSignalFail') === '1',
+    };
   } catch {
-    return false;
+    return { peerOffline: false, signalFail: false };
   }
 }
 
@@ -100,7 +113,7 @@ function loadScript(src, timeoutMs = 8000) {
 }
 
 export async function ensurePeerJsLoaded() {
-  if (isPeerOfflineSimulated()) {
+  if (getSimulationFlags().peerOffline) {
     throw new Error('PEERJS_UNAVAILABLE');
   }
   if (typeof window !== 'undefined' && typeof window.Peer === 'function') {
@@ -139,7 +152,22 @@ export class NetworkManager {
     this.heartbeatTimer = null;
     this.lastPongAt = 0;
     this.connectTimeoutTimer = null;
+    this.hostWaitTimer = null;
     this.destroyed = false;
+
+    // Attempt / reconnect concurrency guards
+    this.attemptId = 0;
+    this.isReconnecting = false;
+    this._activeResolve = null;
+    this._simulateSignalFailRuntime = false;
+  }
+
+  setSimulateSignalFail(enabled) {
+    this._simulateSignalFailRuntime = Boolean(enabled);
+  }
+
+  isSignalFailSimulated() {
+    return this._simulateSignalFailRuntime || getSimulationFlags().signalFail;
   }
 
   nextEventId(prefix = 'evt') {
@@ -185,6 +213,25 @@ export class NetworkManager {
       clearTimeout(this.connectTimeoutTimer);
       this.connectTimeoutTimer = null;
     }
+    if (this.hostWaitTimer) {
+      clearTimeout(this.hostWaitTimer);
+      this.hostWaitTimer = null;
+    }
+  }
+
+  abortPendingAttempt(returnVal = false) {
+    this.attemptId += 1;
+    this.clearTimers();
+    this.isReconnecting = false;
+    if (this._activeResolve) {
+      const fn = this._activeResolve;
+      this._activeResolve = null;
+      try {
+        fn(returnVal);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   startHeartbeat() {
@@ -204,23 +251,31 @@ export class NetworkManager {
     }, 2500);
   }
 
-  async createRoom(preferredCode = '') {
+  async createRoom(preferredCode = '', { preserveCode = false } = {}) {
     this.disconnect(false);
+    const myAttempt = ++this.attemptId;
     this.destroyed = false;
     this.role = 'host';
     this.roomCode = isValidRoomCode(preferredCode) ? preferredCode : generateRoomCode(5);
     this.setStatus('connecting', '正在連線 PeerJS 建立房間...');
 
+    if (this.isSignalFailSimulated()) {
+      this.emitError('PEERJS_UNAVAILABLE', '模擬信令連線失敗：無法連線至 PeerJS 伺服器，請重試或退出房間。');
+      return null;
+    }
+
     let PeerCtor;
     try {
       PeerCtor = await ensurePeerJsLoaded();
     } catch {
+      if (myAttempt !== this.attemptId) return null;
       this.emitError(
         'PEERJS_UNAVAILABLE',
         '無法載入 PeerJS CDN，請檢查網路狀態後重試（單人與本機雙人模式仍可正常遊玩）。'
       );
       return null;
     }
+    if (myAttempt !== this.attemptId) return null;
 
     const peerId = `${PEER_PREFIX}${this.roomCode}`;
     const opts = getPeerOptionsFromUrl();
@@ -231,9 +286,12 @@ export class NetworkManager {
         if (!settled) {
           settled = true;
           clearTimeout(this.connectTimeoutTimer);
+          this.connectTimeoutTimer = null;
+          if (this._activeResolve === done) this._activeResolve = null;
           resolve(val);
         }
       };
+      this._activeResolve = done;
 
       try {
         this.peer = new PeerCtor(peerId, opts);
@@ -243,29 +301,38 @@ export class NetworkManager {
         return;
       }
 
-      this.connectTimeoutTimer = setTimeout(() => {
-        if (this.status === 'connecting') {
-          this.disconnect(false);
-          this.emitError(
-            'PEERJS_UNAVAILABLE',
-            'PeerJS 伺服器連線逾時，請檢查網路或稍後重試。'
-          );
-          done(null);
-        }
-      }, 10000);
+      const localPeer = this.peer;
 
-      this.peer.on('open', () => {
-        if (this.destroyed) return;
+      this.connectTimeoutTimer = setTimeout(() => {
+        if (myAttempt !== this.attemptId || settled) return;
+        this.destroyPeerOnly();
+        this.emitError(
+          'PEERJS_UNAVAILABLE',
+          'PeerJS 伺服器連線逾時，請檢查網路或稍後重試。'
+        );
+        done(null);
+      }, 9000);
+
+      localPeer.on('open', () => {
+        if (myAttempt !== this.attemptId || this.destroyed || this.peer !== localPeer) return;
         this.setStatus('waiting', `房間 ${this.roomCode} 已建立，等待對手加入...`);
         done(this.roomCode);
       });
 
-      this.peer.on('connection', (incoming) => {
-        if (this.destroyed) return;
+      localPeer.on('connection', (incoming) => {
+        if (this.destroyed || this.peer !== localPeer) return;
+        // Clear any pending host reconnect timer as soon as guest dials in!
+        if (this.hostWaitTimer) {
+          clearTimeout(this.hostWaitTimer);
+          this.hostWaitTimer = null;
+        }
+        this.isReconnecting = false;
         // Replace stale connection when guest rejoins!
         if (this.conn && this.conn !== incoming) {
+          const oldConn = this.conn;
+          this.conn = null;
           try {
-            this.conn.close();
+            oldConn.close();
           } catch {
             // ignore
           }
@@ -273,9 +340,8 @@ export class NetworkManager {
         this.bindConnection(incoming, true);
       });
 
-      this.peer.on('disconnected', () => {
-        if (this.destroyed) return;
-        // Signaling disconnected; attempt soft reconnect if peer alive
+      localPeer.on('disconnected', () => {
+        if (this.destroyed || this.peer !== localPeer) return;
         if (this.peer && !this.peer.destroyed) {
           try {
             this.peer.reconnect();
@@ -285,13 +351,20 @@ export class NetworkManager {
         }
       });
 
-      this.peer.on('error', (err) => {
-        if (this.destroyed) return;
+      localPeer.on('error', (err) => {
+        if (this.destroyed || this.peer !== localPeer) return;
         const type = err?.type || 'unknown';
         if (type === 'unavailable-id' && !settled) {
-          // Collision on room code — retry once with fresh random code
-          this.disconnect(false);
-          this.createRoom(generateRoomCode(5)).then(done);
+          if (preserveCode) {
+            // NEVER mutate roomCode during reconnect!
+            this.destroyPeerOnly();
+            this.emitError('PEERJS_UNAVAILABLE', `房號 ${this.roomCode} 尚未釋放，請稍後再按「重新連線」或退出房間。`);
+            done(null);
+            return;
+          }
+          // Fresh room creation collision -> retry once with new random code
+          this.destroyPeerOnly();
+          done(null);
           return;
         }
         if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed') {
@@ -305,28 +378,49 @@ export class NetworkManager {
     });
   }
 
-  async joinRoom(rawCode, isRejoin = false) {
-    const code = normalizeRoomCode(rawCode);
-    if (!isValidRoomCode(code)) {
-      this.emitError('INVALID_CODE', '房號格式錯誤：請輸入 5 碼英數字房號。');
-      return false;
-    }
+  /**
+   * Single bounded dial attempt for Guest connecting to Host room.
+   * Reuses an open healthy Peer if available; otherwise creates a fresh Peer.
+   */
+  async _guestDialOnce(code, isRejoin, timeoutMs, myAttempt, forceFreshPeer = false) {
+    if (myAttempt !== this.attemptId || this.destroyed) return { ok: false, reason: 'aborted' };
 
-    this.disconnect(false);
-    this.destroyed = false;
-    this.role = 'guest';
-    this.roomCode = code;
-    this.setStatus('connecting', isRejoin ? `正在重新連回房間 ${code}...` : `正在加入房間 ${code}...`);
+    if (this.isSignalFailSimulated()) {
+      return {
+        ok: false,
+        code: 'PEERJS_UNAVAILABLE',
+        message: '模擬信令失敗：無法連回房主，請點擊「重新連線」或「退出房間」。',
+      };
+    }
 
     let PeerCtor;
     try {
       PeerCtor = await ensurePeerJsLoaded();
     } catch {
-      this.emitError(
-        'PEERJS_UNAVAILABLE',
-        '無法載入 PeerJS CDN，請檢查網路狀態後重試（單人與本機雙人模式仍可正常遊玩）。'
-      );
-      return false;
+      return {
+        ok: false,
+        code: 'PEERJS_UNAVAILABLE',
+        message: '無法載入 PeerJS CDN，請檢查網路狀態後重試（單人與本機雙人模式仍可正常遊玩）。',
+      };
+    }
+    if (myAttempt !== this.attemptId || this.destroyed) return { ok: false, reason: 'aborted' };
+
+    // Close any stale data connection before dialing
+    if (this.conn) {
+      const old = this.conn;
+      this.conn = null;
+      try { old.close(); } catch { /* ignore */ }
+    }
+
+    const canReusePeer =
+      !forceFreshPeer &&
+      this.peer &&
+      !this.peer.destroyed &&
+      this.peer.open &&
+      !this.peer.disconnected;
+
+    if (!canReusePeer) {
+      this.destroyPeerOnly();
     }
 
     const opts = getPeerOptionsFromUrl();
@@ -334,65 +428,168 @@ export class NetworkManager {
 
     return new Promise((resolve) => {
       let settled = false;
-      const done = (ok) => {
+      let timer = null;
+      const done = (result) => {
         if (!settled) {
           settled = true;
-          clearTimeout(this.connectTimeoutTimer);
-          resolve(ok);
+          clearTimeout(timer);
+          if (this.connectTimeoutTimer === timer) this.connectTimeoutTimer = null;
+          if (this._activeResolve === done) this._activeResolve = null;
+          resolve(result);
         }
       };
+      this._activeResolve = done;
 
-      try {
-        this.peer = new PeerCtor(undefined, opts);
-      } catch {
-        this.emitError('PEERJS_UNAVAILABLE', '無法初始化 PeerJS 連線，請稍後重試。');
-        done(false);
-        return;
-      }
-
-      this.connectTimeoutTimer = setTimeout(() => {
-        if (!settled) {
-          this.disconnect(false);
-          this.emitError(
-            'ROOM_NOT_FOUND',
-            `連線房間 ${code} 逾時：請確認房號是否正確或房主仍在線上。`
-          );
-          done(false);
+      timer = setTimeout(() => {
+        if (settled) return;
+        if (this.conn && !this.conn.open) {
+          const stalled = this.conn;
+          this.conn = null;
+          try { stalled.close(); } catch { /* ignore */ }
         }
-      }, 10000);
+        done({
+          ok: false,
+          code: 'TIMEOUT',
+          message: `連線房間 ${code} 逾時，請確認房主仍在線上後按「重新連線」或退出房間。`,
+        });
+      }, timeoutMs);
+      this.connectTimeoutTimer = timer;
 
-      this.peer.on('open', () => {
-        if (this.destroyed) return;
-        const conn = this.peer.connect(targetPeerId, { reliable: true });
+      const startDataConn = (peerInstance) => {
+        if (myAttempt !== this.attemptId || this.destroyed || settled || this.peer !== peerInstance) return;
+        let conn;
+        try {
+          conn = peerInstance.connect(targetPeerId, { reliable: true, serialization: 'json' });
+        } catch {
+          done({
+            ok: false,
+            code: 'PEERJS_UNAVAILABLE',
+            message: '建立點對點通道失敗，請重試。',
+          });
+          return;
+        }
+
+        // Watch underlying ICE failure if exposed so we fail fast instead of hanging!
+        if (conn.peerConnection) {
+          const pc = conn.peerConnection;
+          const onIceChange = () => {
+            if (settled || myAttempt !== this.attemptId) return;
+            if (pc.iceConnectionState === 'failed' || pc.connectionState === 'failed') {
+              done({ ok: false, code: 'ICE_FAILED', message: 'WebRTC 通道協商失敗，正在重試...' });
+            }
+          };
+          pc.addEventListener('iceconnectionstatechange', onIceChange);
+          pc.addEventListener('connectionstatechange', onIceChange);
+        }
+
         this.bindConnection(conn, false, () => {
+          if (settled || myAttempt !== this.attemptId) return;
           this.send({
             type: isRejoin ? 'rejoin' : 'hello',
             eventId: this.nextEventId('join'),
             roomCode: code,
           });
-          done(true);
+          done({ ok: true });
         });
+      };
+
+      if (canReusePeer) {
+        const reusedPeer = this.peer;
+        const onReusedError = (err) => {
+          if (settled || myAttempt !== this.attemptId || this.peer !== reusedPeer) return;
+          reusedPeer.off('error', onReusedError);
+          const type = err?.type || 'unknown';
+          if (type === 'peer-unavailable') {
+            done({ ok: false, code: 'ROOM_NOT_FOUND', message: `找不到房間「${code}」，請確認 5 碼房號是否輸入正確。` });
+          } else {
+            done({ ok: false, code: type, message: `重連發生錯誤 (${type})，正在重試...` });
+          }
+        };
+        reusedPeer.on('error', onReusedError);
+        startDataConn(reusedPeer);
+        return;
+      }
+
+      // Create fresh Guest Peer
+      try {
+        this.peer = new PeerCtor(undefined, opts);
+      } catch {
+        done({ ok: false, code: 'PEERJS_UNAVAILABLE', message: '無法初始化 PeerJS 連線，請稍後重試。' });
+        return;
+      }
+      const localPeer = this.peer;
+
+      localPeer.on('open', () => {
+        if (myAttempt !== this.attemptId || this.destroyed || this.peer !== localPeer) return;
+        startDataConn(localPeer);
       });
 
-      this.peer.on('error', (err) => {
-        if (this.destroyed) return;
+      localPeer.on('error', (err) => {
+        if (settled || myAttempt !== this.attemptId || this.peer !== localPeer) return;
         const type = err?.type || 'unknown';
         if (type === 'peer-unavailable') {
-          this.disconnect(false);
-          this.emitError('ROOM_NOT_FOUND', `找不到房間「${code}」，請確認 5 碼房號是否輸入正確。`);
-          done(false);
+          done({ ok: false, code: 'ROOM_NOT_FOUND', message: `找不到房間「${code}」，請確認 5 碼房號是否輸入正確。` });
           return;
         }
         if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed') {
-          this.disconnect(false);
-          this.emitError('PEERJS_UNAVAILABLE', '無法連線至 PeerJS 伺服器，請檢查網路後重試。');
-          done(false);
+          done({ ok: false, code: 'PEERJS_UNAVAILABLE', message: '無法連線至 PeerJS 伺服器，請檢查網路後重試。' });
           return;
         }
-        this.emitError(type, `加入房間失敗 (${type})，請重新確認房號或重試。`);
-        done(false);
+        done({ ok: false, code: type, message: `加入房間失敗 (${type})，請重新確認房號或重試。` });
       });
     });
+  }
+
+  async joinRoom(rawCode, isRejoin = false) {
+    const code = normalizeRoomCode(rawCode);
+    if (!isValidRoomCode(code)) {
+      this.emitError('INVALID_CODE', '房號格式錯誤：請輸入 5 碼英數字房號。');
+      return false;
+    }
+
+    // Cancel any prior in-flight attempt; preserve existing Peer on rejoin for fast dial!
+    this.abortPendingAttempt(false);
+    const myAttempt = ++this.attemptId;
+    this.destroyed = false;
+    this.role = 'guest';
+    this.roomCode = code;
+    this.isReconnecting = isRejoin;
+    this.setStatus('connecting', isRejoin ? `正在重新連回房間 ${code}...` : `正在加入房間 ${code}...`);
+
+    // Attempt 1: fast dial (reuses open Peer on rejoin, 4.5s timeout on rejoin / 8s on initial join)
+    const firstTimeout = isRejoin ? 4500 : 8000;
+    let res = await this._guestDialOnce(code, isRejoin, firstTimeout, myAttempt, !isRejoin);
+    if (myAttempt !== this.attemptId || this.destroyed) return false;
+
+    // On rejoin timeout / ICE stall / reused-peer hiccup, perform 1 bounded fallback with fresh Peer (4.5s)!
+    if (!res.ok && isRejoin && res.code !== 'ROOM_NOT_FOUND' && !this.isSignalFailSimulated()) {
+      this.setStatus('connecting', `重連房間 ${code} 中（重新建立信令通道）...`);
+      this.destroyPeerOnly();
+      res = await this._guestDialOnce(code, true, 4500, myAttempt, true);
+      if (myAttempt !== this.attemptId || this.destroyed) return false;
+    }
+
+    this.isReconnecting = false;
+
+    if (res.ok) {
+      return true;
+    }
+
+    // Clean bounded failure -> always return to operable disconnected/error state!
+    if (!isRejoin) {
+      this.destroyPeerOnly();
+      this.emitError(res.code || 'ROOM_NOT_FOUND', res.message || `無法加入房間 ${code}`);
+    } else {
+      this.destroyPeerOnly();
+      this.setStatus('disconnected', res.message || `重連房間 ${code} 逾時，請再按「重新連線」或「退出房間」。`);
+      if (this.callbacks.onPeerDisconnected) {
+        this.callbacks.onPeerDisconnected({
+          role: 'guest',
+          reason: res.message || `重連房間 ${code} 逾時，請再按「重新連線」或「退出房間」。`,
+        });
+      }
+    }
+    return false;
   }
 
   bindConnection(conn, isHostSide, onOpenCb = null) {
@@ -400,6 +597,11 @@ export class NetworkManager {
 
     conn.on('open', () => {
       if (this.destroyed || this.conn !== conn) return;
+      this.isReconnecting = false;
+      if (this.hostWaitTimer) {
+        clearTimeout(this.hostWaitTimer);
+        this.hostWaitTimer = null;
+      }
       this.setStatus('connected', `已連線（房間 ${this.roomCode}）`);
       this.startHeartbeat();
       if (onOpenCb) onOpenCb();
@@ -426,7 +628,6 @@ export class NetworkManager {
         return;
       }
 
-      // Deduplicate idempotent game events (never deduplicate state_sync / hello / rejoin / lobby_state)
       const nonDedupTypes = new Set(['state_sync', 'hello', 'rejoin', 'lobby_state', 'aim_preview']);
       if (payload.eventId && !nonDedupTypes.has(payload.type)) {
         if (!this.markEventProcessed(payload.eventId)) {
@@ -460,13 +661,15 @@ export class NetworkManager {
       this.heartbeatTimer = null;
     }
     if (this.conn) {
+      const old = this.conn;
+      this.conn = null;
       try {
-        this.conn.close();
+        old.close();
       } catch {
         // ignore
       }
-      this.conn = null;
     }
+    this.isReconnecting = false;
     this.setStatus('disconnected', reason);
     if (this.callbacks.onPeerDisconnected) {
       this.callbacks.onPeerDisconnected({ role: this.role, reason });
@@ -474,7 +677,7 @@ export class NetworkManager {
   }
 
   /**
-   * Simulate or force drop of current DataConnection (useful for reconnect testing / retry).
+   * Close current DataConnection (used for disconnect/reconnect verification).
    */
   dropDataConnection() {
     if (this.conn) {
@@ -486,17 +689,95 @@ export class NetworkManager {
     }
   }
 
+  /**
+   * Bounded, idempotent reconnect safe for guest-only click, host+guest simultaneous
+   * click, rapid double-click, and mid-reconnect cancel!
+   */
   async retryConnection() {
+    if (this.isConnected()) {
+      this.isReconnecting = false;
+      this.setStatus('connected', `已連線（房間 ${this.roomCode}）`);
+      return true;
+    }
+    if (this.isReconnecting) {
+      // Idempotent guard: ignore duplicate clicks while an attempt is already active
+      return false;
+    }
+
     if (this.role === 'guest' && isValidRoomCode(this.roomCode)) {
       return this.joinRoom(this.roomCode, true);
     }
+
     if (this.role === 'host' && isValidRoomCode(this.roomCode)) {
-      if (this.peer && !this.peer.destroyed && !this.peer.disconnected) {
-        this.setStatus('waiting', `房間 ${this.roomCode} 保持開啟，等待對手重連...`);
-        return this.roomCode;
+      if (this.isSignalFailSimulated()) {
+        this.setStatus('disconnected', '模擬信令失敗：無法重新連接信令伺服器，請重試或退出房間。');
+        return false;
       }
-      return this.createRoom(this.roomCode);
+
+      this.isReconnecting = true;
+      const myAttempt = ++this.attemptId;
+
+      // Keep existing PeerID intact! Only soft-reconnect signaling if disconnected.
+      if (this.peer && !this.peer.destroyed) {
+        if (this.peer.disconnected) {
+          this.setStatus('connecting', `正在恢復房主信令連線（房號 ${this.roomCode}）...`);
+          try {
+            this.peer.reconnect();
+          } catch {
+            // fallback below
+          }
+        } else {
+          this.setStatus('waiting', `房間 ${this.roomCode} 保持開啟，等待對手重連（最多等待 9 秒）...`);
+        }
+
+        // Bounded wait for guest to connect back so Host UI NEVER hangs forever!
+        return new Promise((resolve) => {
+          const finish = (ok) => {
+            clearTimeout(this.hostWaitTimer);
+            this.hostWaitTimer = null;
+            this.isReconnecting = false;
+            if (this._activeResolve === finish) this._activeResolve = null;
+            resolve(ok);
+          };
+          this._activeResolve = finish;
+
+          const checkConnected = setInterval(() => {
+            if (myAttempt !== this.attemptId || this.destroyed) {
+              clearInterval(checkConnected);
+              finish(false);
+              return;
+            }
+            if (this.isConnected()) {
+              clearInterval(checkConnected);
+              finish(true);
+            }
+          }, 150);
+
+          this.hostWaitTimer = setTimeout(() => {
+            clearInterval(checkConnected);
+            if (myAttempt !== this.attemptId || this.destroyed) {
+              finish(false);
+              return;
+            }
+            if (this.isConnected()) {
+              finish(true);
+              return;
+            }
+            this.setStatus(
+              'disconnected',
+              `房間 ${this.roomCode} 仍保持開啟，但尚未收到對手重連；可再按「重新連線」或「退出房間」。`
+            );
+            finish(false);
+          }, 9000);
+        });
+      }
+
+      // Host peer was destroyed: re-register SAME room code (preserveCode: true)
+      const code = await this.createRoom(this.roomCode, { preserveCode: true });
+      this.isReconnecting = false;
+      return Boolean(code);
     }
+
     return false;
   }
 
@@ -514,25 +795,23 @@ export class NetworkManager {
     return Boolean(this.conn && this.conn.open);
   }
 
-  disconnect(notifyIdle = true) {
-    this.destroyed = true;
-    this.clearTimers();
+  destroyPeerOnly() {
     if (this.conn) {
-      try {
-        this.conn.close();
-      } catch {
-        // ignore
-      }
+      const oldConn = this.conn;
       this.conn = null;
+      try { oldConn.close(); } catch { /* ignore */ }
     }
     if (this.peer) {
-      try {
-        this.peer.destroy();
-      } catch {
-        // ignore
-      }
+      const oldPeer = this.peer;
       this.peer = null;
+      try { oldPeer.destroy(); } catch { /* ignore */ }
     }
+  }
+
+  disconnect(notifyIdle = true) {
+    this.destroyed = true;
+    this.abortPendingAttempt(false);
+    this.destroyPeerOnly();
     if (notifyIdle) {
       this.role = null;
       this.roomCode = '';

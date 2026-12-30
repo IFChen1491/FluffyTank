@@ -59,7 +59,7 @@ import {
   getRoomCodeFromUrl,
 } from './network.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.1';
 
 class FluffyTankApp {
   constructor() {
@@ -82,6 +82,10 @@ class FluffyTankApp {
     // Battle state
     this.battle = null;
     this.selectedSkill = 'basic'; // basic | signature | awakening
+    this._aimPreviewSeq = 0;
+    this._lastAimSync = 0;
+    this._lastAimSentPower = -1;
+    this._lastAimSentAngle = 0;
     this.drag = {
       active: false,
       pointerId: null,
@@ -180,6 +184,7 @@ class FluffyTankApp {
       btnCharBack: $('btn-char-back'),
 
       // Online Lobby
+      onlinePanel: document.querySelector('#screen-online-lobby .online-panel'),
       btnCreateRoom: $('btn-create-room'),
       btnJoinRoom: $('btn-join-room'),
       inputRoomCode: $('input-room-code'),
@@ -670,6 +675,7 @@ class FluffyTankApp {
   openOnlineLobby(prefillRoom = '') {
     this.mode = 'online';
     this.dom.inputRoomCode.value = prefillRoom || '';
+    if (this.dom.onlinePanel) this.dom.onlinePanel.classList.remove('in-room');
     this.dom.onlineRoomInfo.classList.add('hidden');
     this.dom.onlineCharPicker.classList.add('hidden');
     this.dom.btnOnlineStart.classList.add('hidden');
@@ -751,9 +757,11 @@ class FluffyTankApp {
 
     saveOnlineSession({ roomCode: code, role: 'host' });
     this.dom.displayRoomCode.textContent = code;
+    if (this.dom.onlinePanel) this.dom.onlinePanel.classList.add('in-room');
     this.dom.onlineRoomInfo.classList.remove('hidden');
     this.dom.onlineCharPicker.classList.remove('hidden');
     this.renderOnlineCharPicker();
+    if (this.dom.screens.onlineLobby) this.dom.screens.onlineLobby.scrollTop = 0;
   }
 
   async handleJoinRoom() {
@@ -779,9 +787,11 @@ class FluffyTankApp {
     if (ok) {
       saveOnlineSession({ roomCode: code, role: 'guest' });
       this.dom.displayRoomCode.textContent = code;
+      if (this.dom.onlinePanel) this.dom.onlinePanel.classList.add('in-room');
       this.dom.onlineRoomInfo.classList.remove('hidden');
       this.dom.onlineCharPicker.classList.remove('hidden');
       this.renderOnlineCharPicker();
+      if (this.dom.screens.onlineLobby) this.dom.screens.onlineLobby.scrollTop = 0;
     }
   }
 
@@ -838,9 +848,20 @@ class FluffyTankApp {
     if (this.screen === 'battle' && this.mode === 'online') {
       if (status === 'connected') {
         this.dom.disconnectOverlay.classList.add('hidden');
+        this.dom.btnReconnectRetry.disabled = false;
+        this.dom.btnReconnectRetry.textContent = '重新連線';
+      } else if (status === 'connecting' || status === 'waiting') {
+        this.dom.disconnectMessage.textContent = message || '正在嘗試重新連線...';
+        this.dom.disconnectOverlay.classList.remove('hidden');
+        this.dom.btnReconnectRetry.disabled = true;
+        this.dom.btnReconnectRetry.textContent = '重連中...';
+        this.dom.btnReconnectExit.disabled = false;
       } else if (status === 'disconnected' || status === 'error') {
         this.dom.disconnectMessage.textContent = message || '連線中斷，請重新連線或退出房間。';
         this.dom.disconnectOverlay.classList.remove('hidden');
+        this.dom.btnReconnectRetry.disabled = false;
+        this.dom.btnReconnectRetry.textContent = '重新連線';
+        this.dom.btnReconnectExit.disabled = false;
       }
     }
   }
@@ -872,26 +893,38 @@ class FluffyTankApp {
 
   handlePeerDisconnected({ reason }) {
     this.cancelActiveDrag();
+    this.clearAimPreviews();
     if (this.screen === 'battle' && this.mode === 'online') {
       this.dom.disconnectMessage.textContent = reason || '對方已斷線，請等待重連或退出房間。';
       this.dom.disconnectOverlay.classList.remove('hidden');
+      this.dom.btnReconnectRetry.disabled = false;
+      this.dom.btnReconnectRetry.textContent = '重新連線';
+      this.dom.btnReconnectExit.disabled = false;
     } else if (this.screen === 'onlineLobby') {
       this.updateOnlinePeerSummary();
     }
   }
 
   async handleReconnectRetry() {
+    if (this.network.isReconnecting) return;
     this.audio.playDing();
     this.dom.btnReconnectRetry.disabled = true;
+    this.dom.btnReconnectRetry.textContent = '重連中...';
     this.dom.disconnectMessage.textContent = '正在嘗試重新連線...';
     await this.network.retryConnection();
-    this.dom.btnReconnectRetry.disabled = false;
+    if (!this.network.isConnected() && this.screen === 'battle' && this.mode === 'online') {
+      this.dom.btnReconnectRetry.disabled = false;
+      this.dom.btnReconnectRetry.textContent = '重新連線';
+    }
   }
 
   leaveOnlineMode() {
     this.network.disconnect(true);
     saveOnlineSession(null);
+    if (this.dom.onlinePanel) this.dom.onlinePanel.classList.remove('in-room');
     this.dom.disconnectOverlay.classList.add('hidden');
+    this.dom.btnReconnectRetry.disabled = false;
+    this.dom.btnReconnectRetry.textContent = '重新連線';
   }
 
   /* ==================== MATCH INITIALIZATION ==================== */
@@ -936,6 +969,9 @@ class FluffyTankApp {
       time: 0,
       winner: null,
       aimPreview: null,
+      remoteAimPreview: null,
+      remoteAimSeq: 0,
+      awaitingHostResolution: false,
       currentShot: null, // tracks active shot metadata
       lastActionSkill: 'basic',
     };
@@ -1039,6 +1075,38 @@ class FluffyTankApp {
       frozen: t.frozen,
       iceShield: t.iceShield,
     });
+    const cloneProj = (p) => ({
+      id: p.id,
+      ownerSide: p.ownerSide,
+      charId: p.charId,
+      skillId: p.skillId,
+      kind: p.kind,
+      color: p.color,
+      trailColor: p.trailColor,
+      x: Math.round(p.x * 100) / 100,
+      y: Math.round(p.y * 100) / 100,
+      vx: Math.round(p.vx * 100) / 100,
+      vy: Math.round(p.vy * 100) / 100,
+      windFactor: p.windFactor,
+      gravityScale: p.gravityScale,
+      radius: p.radius,
+      damage: p.damage,
+      aoeRadius: p.aoeRadius,
+      crater: p.crater,
+      coverMultiplier: p.coverMultiplier,
+      knockback: p.knockback,
+      appliesFreeze: Boolean(p.appliesFreeze),
+      splittable: Boolean(p.splittable),
+      splitDamage: p.splitDamage || 14,
+      hasSplit: Boolean(p.hasSplit),
+      beaconLaser: Boolean(p.beaconLaser),
+      piercesAllCover: Boolean(p.piercesAllCover),
+      homing: Boolean(p.homing),
+      homingTargetSide: p.homingTargetSide || null,
+      homingCurveBias: p.homingCurveBias || 0,
+      phaseGraceTicks: p.phaseGraceTicks || 0,
+      age: p.age || 0,
+    });
     return {
       matchId: b.matchId,
       turnSeq: b.turnSeq,
@@ -1048,7 +1116,8 @@ class FluffyTankApp {
       windMax: b.windMax,
       wind: b.wind,
       activeSide: b.activeSide,
-      phase: b.phase === 'gameover' ? 'gameover' : 'aiming',
+      phase: b.phase,
+      lastActionSkill: b.lastActionSkill || 'basic',
       winner: b.winner,
       tanks: {
         p1: cloneTank(b.tanks.p1),
@@ -1065,12 +1134,17 @@ class FluffyTankApp {
         hp: blk.hp,
         maxHp: blk.maxHp,
       })),
+      projectiles: b.projectiles.map(cloneProj),
+      pendingSpawnsCount: b.pendingSpawns.length,
+      beams: b.beams.map((bm) => ({ ...bm })),
+      blizzardTimer: b.blizzardTimer || 0,
     };
   }
 
-  applyAuthoritativeSnapshot(snap) {
+  applyAuthoritativeSnapshot(snap, { forceSync = false } = {}) {
     if (!snap || !snap.matchId) return;
     if (
+      !forceSync &&
       this.battle &&
       this.battle.matchId === snap.matchId &&
       snap.stateVersion < this.battle.stateVersion
@@ -1091,6 +1165,11 @@ class FluffyTankApp {
     const prevTime = this.battle?.time || 0;
     const prevParticles = this.battle?.particles || [];
     const prevTexts = this.battle?.floatingTexts || [];
+    const isInFlightOrResolving = snap.phase === 'firing' || snap.phase === 'resolving';
+    const restoredProjectiles = Array.isArray(snap.projectiles)
+      ? snap.projectiles.map((p) => ({ ...p, trail: [{ x: p.x, y: p.y }] }))
+      : [];
+    const restoredBeams = Array.isArray(snap.beams) ? snap.beams.map((bm) => ({ ...bm })) : [];
 
     this.battle = {
       matchId: snap.matchId,
@@ -1111,30 +1190,36 @@ class FluffyTankApp {
       },
       terrain,
       blocks: snap.blocks.map((blk) => ({ ...blk })),
-      projectiles: [],
+      projectiles: restoredProjectiles,
       pendingSpawns: [],
-      beams: [],
+      beams: restoredBeams,
       particles: prevParticles,
       floatingTexts: prevTexts,
-      blizzardTimer: 0,
+      blizzardTimer: snap.blizzardTimer || 0,
       shakeTimer: 0,
       shakeIntensity: 0,
-      resolveDelay: 0,
+      resolveDelay: snap.phase === 'resolving' ? 0.55 : 0,
       time: prevTime,
       aimPreview: null,
+      remoteAimPreview: null,
+      remoteAimSeq: 0,
+      awaitingHostResolution: isInFlightOrResolving,
       currentShot: null,
-      lastActionSkill: 'basic',
+      lastActionSkill: snap.lastActionSkill || 'basic',
     };
 
+    this._aimPreviewSeq = 0;
     this.selectedChars.p1 = snap.tanks.p1.charId;
     this.selectedChars.p2 = snap.tanks.p2.charId;
     this.selectedSkill = 'basic';
-    this.cancelActiveDrag();
+    this.cancelActiveDrag(false);
 
     if (this.screen !== 'battle') {
       this.showScreen('battle');
     }
     this.dom.disconnectOverlay.classList.add('hidden');
+    this.dom.btnReconnectRetry.disabled = false;
+    this.dom.btnReconnectRetry.textContent = '重新連線';
     this.updateBattleHud();
 
     if (snap.phase === 'gameover' && snap.winner) {
@@ -1184,7 +1269,11 @@ class FluffyTankApp {
 
     if (msg.type === 'state_sync') {
       if (this.network.role === 'guest') {
-        this.applyAuthoritativeSnapshot(msg.snapshot);
+        const forceSync =
+          msg.reason === 'rejoin_sync' ||
+          msg.reason === 'reconnect_sync' ||
+          msg.reason === 'match_start';
+        this.applyAuthoritativeSnapshot(msg.snapshot, { forceSync });
       }
       return;
     }
@@ -1197,10 +1286,7 @@ class FluffyTankApp {
     }
 
     if (msg.type === 'aim_preview') {
-      if (this.battle && msg.matchId === this.battle.matchId && this.battle.phase === 'aiming') {
-        const tank = this.battle.tanks[msg.side];
-        if (tank) tank.aimAngle = msg.angle;
-      }
+      this.applyRemoteAimPreview(msg);
       return;
     }
 
@@ -1274,8 +1360,104 @@ class FluffyTankApp {
 
   canLocalActNow() {
     if (!this.battle || this.battle.phase !== 'aiming') return false;
+    if (this.battle.awaitingHostResolution) return false;
     if (this.mode === 'online' && !this.network.isConnected()) return false;
     return this.getLocalControlledSide() === this.battle.activeSide;
+  }
+
+  clearAimPreviews() {
+    if (!this.battle) return;
+    this.battle.aimPreview = null;
+    this.battle.remoteAimPreview = null;
+    if (this.battle.tanks.p1) this.battle.tanks.p1.charging = false;
+    if (this.battle.tanks.p2) this.battle.tanks.p2.charging = false;
+  }
+
+  sendAimPreview(active, tank, angle = 0, power = 0) {
+    if (this.mode !== 'online' || !this.network.isConnected() || !this.battle) return;
+    if (this.battle.phase !== 'aiming') return;
+    const side = tank ? tank.side : this.getLocalControlledSide();
+    if (!side || side !== this.battle.activeSide) return;
+    this._aimPreviewSeq += 1;
+    this._lastAimSync = performance.now();
+    this._lastAimSentAngle = angle;
+    this._lastAimSentPower = active ? power : -1;
+    this.network.send({
+      type: 'aim_preview',
+      matchId: this.battle.matchId,
+      turnSeq: this.battle.turnSeq,
+      previewSeq: this._aimPreviewSeq,
+      side,
+      active: Boolean(active),
+      angle: active ? angle : 0,
+      power: active ? power : 0,
+      skillId: this.selectedSkill,
+    });
+  }
+
+  applyRemoteAimPreview(msg) {
+    const b = this.battle;
+    if (!b || !msg) return;
+    // Host-authoritative turn validation: reject mismatched matchId, stale turnSeq, wrong phase or wrong side!
+    if (msg.matchId !== b.matchId) return;
+    if (msg.turnSeq !== b.turnSeq) return;
+    if (b.phase !== 'aiming' || b.awaitingHostResolution) return;
+    if (msg.side !== b.activeSide) return;
+
+    // Monotonic preview sequence guard: ignore stale or out-of-order packets!
+    if (!Number.isFinite(msg.previewSeq) || msg.previewSeq <= (b.remoteAimSeq || 0)) {
+      return;
+    }
+    b.remoteAimSeq = msg.previewSeq;
+
+    const tank = b.tanks[msg.side];
+    if (!tank) return;
+
+    if (!msg.active) {
+      b.remoteAimPreview = null;
+      if (b.aimPreview && b.aimPreview.remote) {
+        b.aimPreview = null;
+      }
+      tank.charging = false;
+      return;
+    }
+
+    if (!Number.isFinite(msg.angle) || !Number.isFinite(msg.power)) return;
+    const clampedPower = Math.max(0, Math.min(1, msg.power));
+    const charDef = getCharacter(tank.charId);
+
+    tank.aimAngle = msg.angle;
+    tank.facing = Math.cos(msg.angle) >= 0 ? 1 : -1;
+    tank.charging = true;
+
+    const points = predictTrajectory({
+      tank,
+      charDef,
+      aimAngle: msg.angle,
+      power: clampedPower,
+      wind: b.wind,
+      terrain: b.terrain,
+      blocks: b.blocks,
+    });
+
+    b.remoteAimPreview = {
+      matchId: msg.matchId,
+      turnSeq: msg.turnSeq,
+      previewSeq: msg.previewSeq,
+      side: msg.side,
+      active: true,
+      angle: msg.angle,
+      power: clampedPower,
+      skillId: msg.skillId || 'basic',
+    };
+    b.aimPreview = {
+      charId: tank.charId,
+      side: msg.side,
+      angle: msg.angle,
+      power: clampedPower,
+      remote: true,
+      points,
+    };
   }
 
   validateSkillChoice(tank, desiredSkill) {
@@ -1389,6 +1571,9 @@ class FluffyTankApp {
 
     if (!aim) {
       this.battle.aimPreview = null;
+      if (this._lastAimSentPower >= 0) {
+        this.sendAimPreview(false, tank);
+      }
       return;
     }
 
@@ -1411,19 +1596,19 @@ class FluffyTankApp {
 
     this.battle.aimPreview = {
       charId: tank.charId,
+      side: tank.side,
+      angle: aim.angle,
+      power: aim.power,
+      remote: false,
       points,
     };
 
     if (this.mode === 'online' && this.network.isConnected()) {
       const now = performance.now();
-      if (!this._lastAimSync || now - this._lastAimSync > 80) {
-        this._lastAimSync = now;
-        this.network.send({
-          type: 'aim_preview',
-          matchId: this.battle.matchId,
-          side: tank.side,
-          angle: aim.angle,
-        });
+      const powerMoved = Math.abs(aim.power - this._lastAimSentPower) >= 0.015;
+      const angleMoved = Math.abs(aim.angle - this._lastAimSentAngle) >= 0.015;
+      if (this._lastAimSentPower < 0 || now - this._lastAimSync >= 45 || (now - this._lastAimSync >= 20 && (powerMoved || angleMoved))) {
+        this.sendAimPreview(true, tank, aim.angle, aim.power);
       }
     }
   }
@@ -1454,13 +1639,15 @@ class FluffyTankApp {
     this.battle.aimPreview = null;
 
     if (!aim || aim.dist < 14) {
+      this.sendAimPreview(false, tank);
       return; // Tiny accidental tap cancels without misfiring!
     }
 
     this.submitPlayerShot(activeSide, aim.angle, aim.power, this.selectedSkill);
   }
 
-  cancelActiveDrag() {
+  cancelActiveDrag(notifyRemote = true) {
+    const wasActive = this.drag.active;
     if (this.drag.active && this.drag.pointerId !== null) {
       try {
         if (this.dom.battleCanvas.hasPointerCapture(this.drag.pointerId)) {
@@ -1473,9 +1660,19 @@ class FluffyTankApp {
     this.drag.active = false;
     this.drag.pointerId = null;
     if (this.battle) {
-      this.battle.aimPreview = null;
-      if (this.battle.tanks.p1) this.battle.tanks.p1.charging = false;
-      if (this.battle.tanks.p2) this.battle.tanks.p2.charging = false;
+      const tank = this.battle.tanks[this.battle.activeSide];
+      if (notifyRemote && (wasActive || this._lastAimSentPower >= 0)) {
+        this.sendAimPreview(false, tank);
+      }
+      if (this.battle.aimPreview && !this.battle.aimPreview.remote) {
+        this.battle.aimPreview = null;
+      }
+      if (this.battle.tanks.p1 && (!this.battle.remoteAimPreview || this.battle.remoteAimPreview.side !== 'p1')) {
+        this.battle.tanks.p1.charging = false;
+      }
+      if (this.battle.tanks.p2 && (!this.battle.remoteAimPreview || this.battle.remoteAimPreview.side !== 'p2')) {
+        this.battle.tanks.p2.charging = false;
+      }
     }
   }
 
@@ -1541,8 +1738,16 @@ class FluffyTankApp {
     const skillDef = charDef.skills[skillId] || charDef.skills.basic;
 
     b.phase = 'firing';
+    b.stateVersion += 1;
     b.lastActionSkill = skillId;
     b.aimPreview = null;
+    b.remoteAimPreview = null;
+    b.remoteAimSeq = 0;
+    this._aimPreviewSeq = 0;
+    this._lastAimSentPower = -1;
+    if (this.mode === 'online' && this.network.role === 'guest') {
+      b.awaitingHostResolution = true;
+    }
     tank.charging = false;
 
     const finalAngle = angle + (tank.frozen ? frozenJitter : 0);
@@ -1812,6 +2017,7 @@ class FluffyTankApp {
     b.projectiles.splice(idx, 1);
 
     this.audio.playSplit();
+    b.stateVersion += 1;
     this.spawnExplosionParticles(parent.x, parent.y, '#ffffff', 14);
     this.addFloatingText(parent.x, parent.y - 24, '🐾 黑白三連分裂！', '#ffffff', 20);
 
@@ -2208,6 +2414,13 @@ class FluffyTankApp {
     const b = this.battle;
     if (!b || b.phase === 'gameover') return;
 
+    // In Online mode, Guest ALWAYS waits for Host's authoritative turn_end / gameover snapshot!
+    if (this.mode === 'online' && this.network.role === 'guest') {
+      b.awaitingHostResolution = true;
+      this.updateBattleHud();
+      return;
+    }
+
     // 1) Check win/loss
     const p1Dead = b.tanks.p1.hp <= 0;
     const p2Dead = b.tanks.p2.hp <= 0;
@@ -2215,6 +2428,7 @@ class FluffyTankApp {
       const winner = p2Dead && !p1Dead ? 'p1' : p1Dead && !p2Dead ? 'p2' : b.activeSide;
       b.phase = 'gameover';
       b.winner = winner;
+      b.awaitingHostResolution = false;
       b.stateVersion += 1;
       this.updateBattleHud();
 
@@ -2222,11 +2436,6 @@ class FluffyTankApp {
         this.broadcastAuthoritativeSnapshot('gameover');
       }
       this.showMatchResult(winner);
-      return;
-    }
-
-    // In Online mode, Guest waits for Host's authoritative state_sync snapshot!
-    if (this.mode === 'online' && this.network.role === 'guest') {
       return;
     }
 
@@ -2244,6 +2453,12 @@ class FluffyTankApp {
     if (nextSide === 'p1') b.turnCount += 1;
     b.wind = this.rollWind(b.windMax);
     b.phase = 'aiming';
+    b.awaitingHostResolution = false;
+    b.aimPreview = null;
+    b.remoteAimPreview = null;
+    b.remoteAimSeq = 0;
+    this._aimPreviewSeq = 0;
+    this._lastAimSentPower = -1;
     this.selectedSkill = 'basic';
 
     this.onTurnStart(nextSide, false);
@@ -2489,9 +2704,14 @@ class FluffyTankApp {
       b.activeSide === 'p1'
         ? `P1 ${activeDef.name} 回合`
         : `${this.mode === 'pve' ? 'CPU' : 'P2'} ${activeDef.name} 回合`;
-    this.dom.hudTurnText.textContent = b.tanks[b.activeSide].frozen
-      ? `${activeLabel} (❄️結冰減弱)`
-      : activeLabel;
+    if (b.awaitingHostResolution || (this.mode === 'online' && (b.phase === 'firing' || b.phase === 'resolving'))) {
+      this.dom.hudTurnText.textContent =
+        b.phase === 'firing' ? '⏳ 彈道飛行中・等待房主結算' : '⏳ 結算同步中...';
+    } else {
+      this.dom.hudTurnText.textContent = b.tanks[b.activeSide].frozen
+        ? `${activeLabel} (❄️結冰減弱)`
+        : activeLabel;
+    }
 
     const windArrow = b.wind > 0.2 ? '→' : b.wind < -0.2 ? '←' : '·';
     this.dom.hudWindText.textContent = `風速 ${windArrow} ${Math.abs(b.wind).toFixed(1)}`;

@@ -1061,8 +1061,198 @@ textarea {
   }
 }
 
-/* Mobile Landscape (short height <= 460px) */
+/* Online in-room layout priority: bring room code, own char picker & start button to top */
+.online-panel.in-room #online-room-info { order: 1; }
+.online-panel.in-room #online-char-picker { order: 2; }
+.online-panel.in-room .screen-footer-actions { order: 3; margin-top: 0; padding-top: 0; }
+.online-panel.in-room #online-status-box { order: 4; }
+.online-panel.in-room .online-actions-grid { order: 5; }
+
+/* Mobile Landscape (short height <= 460px, e.g. 844x390 / 844x360 with safe-area insets) */
 @media (max-height: 460px) and (orientation: landscape) {
+  .screen-menu {
+    padding-top: calc(4px + var(--safe-top));
+    padding-bottom: calc(6px + var(--safe-bottom));
+    padding-left: calc(10px + var(--safe-left));
+    padding-right: calc(10px + var(--safe-right));
+  }
+
+  .menu-topbar,
+  .screen-header {
+    margin-bottom: 4px;
+  }
+
+  .screen-subtitle {
+    margin: 0 0 4px;
+    font-size: 12px;
+  }
+
+  /* Compact Title screen for short landscape */
+  .hero-badge {
+    padding: 3px 10px;
+    font-size: 11px;
+    margin-bottom: 4px;
+  }
+
+  .game-title {
+    font-size: 28px;
+  }
+
+  .game-subtitle {
+    margin: 4px 0 10px;
+    font-size: 12px;
+  }
+
+  .mode-buttons {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    max-width: 560px;
+    gap: 8px;
+  }
+
+  .btn-lg {
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 14px;
+  }
+
+  /* Character Select: 2-column first-fold grid so 4 cards + Confirm + Detail all fit in 844x360! */
+  #screen-char-select {
+    display: grid;
+    grid-template-columns: minmax(0, 1.32fr) minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr);
+    grid-template-areas:
+      "header header"
+      "sub sub"
+      "grid detail"
+      "actions detail";
+    column-gap: 10px;
+    row-gap: 6px;
+    align-content: start;
+  }
+
+  #screen-char-select .screen-header {
+    grid-area: header;
+    max-width: none;
+    margin: 0;
+  }
+
+  #screen-char-select .screen-subtitle {
+    grid-area: sub;
+    margin: 0;
+  }
+
+  #screen-char-select .char-grid {
+    grid-area: grid;
+    gap: 6px;
+    margin: 0;
+    max-width: none;
+  }
+
+  #screen-char-select .char-card {
+    min-height: 92px;
+    padding: 5px 4px;
+    gap: 2px;
+    border-radius: 14px;
+  }
+
+  #screen-char-select .char-portrait {
+    width: 44px;
+    height: 44px;
+  }
+
+  #screen-char-select .char-card-name {
+    font-size: 13px;
+  }
+
+  #screen-char-select .char-card-hp {
+    font-size: 11px;
+  }
+
+  #screen-char-select .char-detail-panel {
+    grid-area: detail;
+    margin: 0;
+    padding: 8px 10px;
+    font-size: 11.5px;
+    line-height: 1.38;
+    max-height: 215px;
+    overflow-y: auto;
+  }
+
+  #screen-char-select .screen-footer-actions {
+    grid-area: actions;
+    align-self: start;
+    margin-top: 2px;
+    padding-top: 0;
+  }
+
+  #screen-char-select #btn-char-confirm {
+    width: 100%;
+    min-height: 46px;
+  }
+
+  /* Online Lobby: compact first-fold layout for 844x360/390 (safe-area safe!) */
+  #screen-online-lobby .online-panel {
+    gap: 6px;
+    max-width: none;
+  }
+
+  #screen-online-lobby .online-status-box {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  #screen-online-lobby .online-room-info {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+    padding: 6px 10px;
+  }
+
+  #screen-online-lobby .room-code-wrap {
+    margin-bottom: 0;
+    gap: 6px;
+  }
+
+  #screen-online-lobby .room-code-badge {
+    font-size: 16px;
+    padding: 2px 8px;
+  }
+
+  #screen-online-lobby .online-peer-summary {
+    font-size: 12px;
+  }
+
+  #screen-online-lobby .online-char-picker {
+    padding: 6px 10px;
+  }
+
+  #screen-online-lobby .online-picker-label {
+    font-size: 12px;
+    margin-bottom: 4px;
+  }
+
+  #screen-online-lobby .online-picker-row {
+    gap: 6px;
+  }
+
+  #screen-online-lobby .online-char-btn {
+    min-height: 44px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+
+  #screen-online-lobby .online-card {
+    padding: 10px;
+    gap: 6px;
+  }
+
+  #screen-online-lobby .online-card p {
+    font-size: 12px;
+  }
+
+  /* Battle HUD in compact landscape */
   .battle-topbar {
     padding-top: calc(4px + var(--safe-top));
     gap: 6px;
@@ -1087,16 +1277,6 @@ textarea {
   .btn-emote {
     width: 44px;
     height: 44px;
-  }
-
-  .char-card {
-    min-height: 100px;
-    padding: 6px;
-  }
-
-  .char-portrait {
-    width: 56px;
-    height: 56px;
   }
 }
 

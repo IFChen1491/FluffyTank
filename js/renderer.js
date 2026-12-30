@@ -823,9 +823,12 @@ export class GameRenderer {
     this.drawTerrain(ctx, state.terrain, theme);
     this.drawBlocks(ctx, state.blocks);
 
-    // Draw prediction dotted line during active aiming
+    // Draw prediction dotted line during active aiming (local or synced remote)
     if (state.aimPreview && state.aimPreview.points && state.aimPreview.points.length > 1) {
       this.drawPredictionLine(ctx, state.aimPreview.points, state.aimPreview.charId);
+      if (state.aimPreview.remote && state.aimPreview.side && state.tanks[state.aimPreview.side]) {
+        this.drawRemoteAimBadge(ctx, state.tanks[state.aimPreview.side], state.aimPreview);
+      }
     }
 
     // Draw tanks
@@ -1151,6 +1154,26 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  drawRemoteAimBadge(ctx, tank, aimPreview) {
+    if (!Number.isFinite(aimPreview.power) || !Number.isFinite(aimPreview.angle)) return;
+    const pct = Math.round(aimPreview.power * 100);
+    const deg = Math.round(((-aimPreview.angle * 180) / Math.PI + 360) % 360);
+    const label = `對手蓄力 ${pct}% · ${deg}°`;
+    ctx.save();
+    ctx.font = 'bold 14px "Nunito", "Noto Sans TC", sans-serif';
+    const tw = ctx.measureText(label).width + 20;
+    const bx = Math.max(16, Math.min(WORLD_W - tw - 16, tank.x - tw * 0.5));
+    const by = Math.max(18, tank.y - 114);
+    ctx.fillStyle = 'rgba(61, 37, 30, 0.88)';
+    roundRectPath(ctx, bx, by, tw, 28, 14);
+    ctx.fill();
+    ctx.fillStyle = '#ffeb85';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, bx + tw * 0.5, by + 14);
     ctx.restore();
   }
 
