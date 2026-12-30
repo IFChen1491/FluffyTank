@@ -217,6 +217,80 @@ export function pointHitsTank(x, y, tank, pad = 6) {
 export const PRECISION_PREDICT_STEPS = 240;
 
 /**
+ * Shared deterministic launch vector for Tuxedo Cat's 暗夜七連影 (5 homing orbs).
+ * Guarantees a dramatic high sky-arc crescent fan toward the enemy that soars
+ * over tall fortresses and never slams into foreground cover regardless of drag angle.
+ */
+export function computeHomingOrbLaunch(tank, enemyTank, orbIndex, orbCount = 5, aimAngle = -0.6) {
+  const dir = enemyTank && enemyTank.x < tank.x ? -1 : 1;
+  const baseA = dir > 0 ? -Math.PI * 0.43 : -Math.PI * 0.57;
+  const fan = (orbIndex - (orbCount - 1) * 0.5) * 0.13;
+  let rel = aimAngle - baseA;
+  while (rel > Math.PI) rel -= Math.PI * 2;
+  while (rel < -Math.PI) rel += Math.PI * 2;
+  const dragBias = Math.max(-0.08, Math.min(0.08, rel * 0.16));
+  const launchA = baseA + fan + dragBias;
+  const speed = 580 + orbIndex * 24;
+  const muzzle = getMuzzlePosition(tank, launchA);
+  return {
+    x: muzzle.x,
+    y: muzzle.y,
+    vx: Math.cos(launchA) * speed,
+    vy: Math.sin(launchA) * speed,
+    launchA,
+  };
+}
+
+/**
+ * Shared deterministic homing steering step for Tuxedo Cat's 暗夜七連影.
+ * Phase 1 (age < 12): steep launch climb out of cover.
+ * Phase 2 (far horizontal range): high sky-arc cruise above tall fortresses.
+ * Phase 3 (terminal approach): aggressive curving dive-lock directly onto enemy tank.
+ */
+export function stepHomingOrbSteering(proj, target) {
+  if (!target || target.hp <= 0) return;
+  const dx = target.x - proj.x;
+  const dy = target.y - 18 - proj.y;
+  const absDx = Math.abs(dx);
+  const dist = Math.hypot(dx, dy);
+  const idx = proj.orbIndex || 0;
+
+  let desired;
+  let maxTurn;
+  let targetSpeed = Math.hypot(proj.vx, proj.vy);
+
+  if (proj.age < 12) {
+    // Phase 1: steep upward fan climb
+    desired = Math.atan2(proj.vy, proj.vx);
+    maxTurn = 0.02;
+  } else if (absDx > 210 && proj.age < 54) {
+    // Phase 2: high sky cruise above tallest cover/citadel with staggered formation
+    const skyY = Math.max(78, Math.min(target.y - 255, 168)) + (idx - 2) * 18;
+    const leadX = proj.x + Math.sign(dx || 1) * Math.min(260, absDx * 0.7);
+    const weave = Math.sin(proj.age * 0.24 + idx * 1.35) * 0.12;
+    desired = Math.atan2(skyY - proj.y, leadX - proj.x) + weave;
+    maxTurn = 0.16;
+    targetSpeed = Math.min(760, targetSpeed + 8);
+  } else {
+    // Phase 3: terminal dive homing lock straight onto enemy tank!
+    const weaveScale = Math.min(1, dist / 240);
+    const weave = Math.sin(proj.age * 0.3 + idx * 1.35) * 0.14 * weaveScale;
+    desired = Math.atan2(dy, dx) + weave;
+    maxTurn = dist < 210 ? 0.38 : 0.24;
+    targetSpeed = Math.min(840, targetSpeed + 14);
+  }
+
+  const cur = Math.atan2(proj.vy, proj.vx);
+  let diff = desired - cur;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+
+  const nextA = cur + Math.max(-maxTurn, Math.min(maxTurn, diff));
+  proj.vx = Math.cos(nextA) * targetSpeed;
+  proj.vy = Math.sin(nextA) * targetSpeed;
+}
+
+/**
  * Computes predicted trajectory AND exact impact/hit metadata using the exact
  * same launch, physics integrator, and collision padding as live projectiles,
  * ensuring 0-divergence parity between aim reticle and live shots.
@@ -241,6 +315,55 @@ export function predictTrajectoryDetailed({
   const isFullScreen = Boolean(skillDef.fullScreen);
   const isHomingOrbs = Boolean(skillDef.homingOrbs);
 
+  const enemySide = tank.side === 'p1' ? 'p2' : 'p1';
+  const enemyTank = tanks?.[enemySide] || null;
+  const aoeRadius = skillDef.radius || 46;
+
+  // Special preview for Tuxedo Cat's 暗夜七連影: auto-lock + 5 curved homing paths!
+  if (isHomingOrbs && enemyTank && enemyTank.hp > 0) {
+    const count = skillDef.orbCount || 5;
+    const homingPaths = [];
+    let anyHitEnemy = false;
+    for (let k = 0; k < count; k++) {
+      const init = computeHomingOrbLaunch(tank, enemyTank, k, count, aimAngle);
+      const sim = {
+        x: init.x,
+        y: init.y,
+        vx: init.vx,
+        vy: init.vy,
+        windFactor: 0,
+        gravityScale: 0,
+        orbIndex: k,
+        age: 0,
+      };
+      const pathPts = [{ x: sim.x, y: sim.y, tick: 0 }];
+      for (let tick = 1; tick <= 150; tick++) {
+        stepHomingOrbSteering(sim, enemyTank);
+        stepProjectile(sim, 0, FIXED_DT);
+        if (tick % 3 === 0) pathPts.push({ x: sim.x, y: sim.y, tick });
+        if (pointHitsTank(sim.x, sim.y, enemyTank, 8)) {
+          pathPts.push({ x: enemyTank.x, y: enemyTank.y - 18, tick });
+          anyHitEnemy = true;
+          break;
+        }
+        if (sim.x < -120 || sim.x > WORLD_W + 120 || sim.y > WORLD_H + 120) break;
+      }
+      homingPaths.push(pathPts);
+    }
+    return {
+      points: homingPaths[Math.floor(count / 2)] || [],
+      homingPaths,
+      impact: { kind: 'tank', side: enemySide, x: enemyTank.x, y: enemyTank.y - 18, tick: 0 },
+      hitsEnemy: anyHitEnemy,
+      splashHitsEnemy: anyHitEnemy,
+      aoeRadius,
+      beamXs: null,
+      isFullScreen: false,
+      isHomingOrbs: true,
+      frozen: Boolean(tank.frozen),
+    };
+  }
+
   const muzzle = getMuzzlePosition(tank, aimAngle);
   const vel = computeLaunchVelocity(charDef, aimAngle, power, tank.frozen);
   const effectiveWind = isAwkTwinLaser ? 0 : wind;
@@ -248,9 +371,6 @@ export function predictTrajectoryDetailed({
 
   const projRadius = charDef.id === 'orange' && skillId === 'signature' ? 14 : 8.5;
   const tankPad = projRadius > 12 ? 10 : 4;
-  const enemySide = tank.side === 'p1' ? 'p2' : 'p1';
-  const enemyTank = tanks?.[enemySide] || null;
-  const aoeRadius = skillDef.radius || 46;
 
   const sim = {
     x: muzzle.x,
@@ -348,8 +468,15 @@ export function predictTrajectoryDetailed({
       if (hDist <= aoeRadius) splashHitsEnemy = true;
     } else if (isAwkSkyDrop) {
       const dropX = Math.max(70, Math.min(WORLD_W - 70, impact.x));
-      const dropY = getTerrainY(terrain, dropX);
+      // Account for tall cover blocks directly below sky-drop trajectory!
+      let dropY = getTerrainY(terrain, dropX);
+      for (const blk of blocks) {
+        if (blk.hp > 0 && dropX >= blk.x - 3 && dropX <= blk.x + blk.w + 3 && blk.y < dropY) {
+          dropY = blk.y;
+        }
+      }
       impact = { ...impact, x: dropX, y: dropY };
+      beamXs = [dropX];
       const dist = Math.hypot(enemyTank.x - dropX, enemyTank.y - 18 - dropY);
       if (dist <= TANK_RADIUS + 10) hitsEnemy = true;
       if (dist <= aoeRadius + TANK_RADIUS) splashHitsEnemy = true;

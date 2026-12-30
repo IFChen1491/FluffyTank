@@ -14,7 +14,7 @@ import {
   clampHp,
   getCharacter,
   createTankState,
-} from './characters.js?v=1.0.7';
+} from './characters.js?v=1.0.8';
 import {
   WORLD_W,
   WORLD_H,
@@ -31,6 +31,8 @@ import {
   getMuzzlePosition,
   computeLaunchVelocity,
   stepProjectile,
+  computeHomingOrbLaunch,
+  stepHomingOrbSteering,
   pointHitsBlock,
   pointHitsTank,
   predictTrajectory,
@@ -39,9 +41,9 @@ import {
   clampTankPosition,
   dragDeltaToAim,
   computeAiShot,
-} from './physics.js?v=1.0.7';
-import { GameRenderer, renderCharacterPortrait } from './renderer.js?v=1.0.7';
-import { AudioEngine } from './audio.js?v=1.0.7';
+} from './physics.js?v=1.0.8';
+import { GameRenderer, renderCharacterPortrait } from './renderer.js?v=1.0.8';
+import { AudioEngine } from './audio.js?v=1.0.8';
 import {
   loadSave,
   setSuneoUnlocked,
@@ -53,16 +55,16 @@ import {
   resetSave,
   saveOnlineSession,
   loadOnlineSession,
-} from './storage.js?v=1.0.7';
+} from './storage.js?v=1.0.8';
 import {
   NetworkManager,
   normalizeRoomCode,
   isValidRoomCode,
   buildInviteUrl,
   getRoomCodeFromUrl,
-} from './network.js?v=1.0.7';
+} from './network.js?v=1.0.8';
 
-export const APP_VERSION = '1.0.7';
+export const APP_VERSION = '1.0.8';
 export const AIM_PREVIEW_TTL_MS = 1600;
 export const AIM_PREVIEW_HOLD_REFRESH_MS = 450;
 
@@ -1185,8 +1187,8 @@ class FluffyTankApp {
       piercesAllCover: Boolean(p.piercesAllCover),
       homing: Boolean(p.homing),
       homingTargetSide: p.homingTargetSide || null,
-      homingCurveBias: p.homingCurveBias || 0,
-      phaseGraceTicks: p.phaseGraceTicks || 0,
+      orbIndex: p.orbIndex || 0,
+      phaseCoverCharges: p.phaseCoverCharges || 0,
       age: p.age || 0,
     });
     return {
@@ -1751,6 +1753,8 @@ class FluffyTankApp {
       remote: false,
       precision: this.precisionAim,
       points: pred.points,
+      homingPaths: pred.homingPaths || null,
+      isHomingOrbs: Boolean(pred.isHomingOrbs),
       impact: pred.impact,
       hitsEnemy: pred.hitsEnemy,
       splashHitsEnemy: pred.splashHitsEnemy,
@@ -1943,43 +1947,42 @@ class FluffyTankApp {
       return;
     }
 
-    // 2) Tuxedo Cat Awakening: 暗夜七連影 (5 high-speed homing slight-offset light orbs!)
+    // 2) Tuxedo Cat Awakening: 暗夜七連影 (5 auto-locking high-speed curved homing light orbs!)
     if (tank.charId === 'tuxedo' && skillId === 'awakening') {
       this.audio.playChirp(1.3);
       const count = skillDef.orbCount || 5;
       for (let i = 0; i < count; i++) {
         b.pendingSpawns.push({
-          delay: i * 0.095,
+          delay: i * 0.085,
           spawn: () => {
-            const muzzle = getMuzzlePosition(tank, finalAngle);
-            const spreadOffset = (i - 2) * 0.14;
-            const launchA = finalAngle + spreadOffset;
-            const spd = 610 + i * 24;
-            this.audio.playChirp(1.25 + i * 0.08);
+            const init = computeHomingOrbLaunch(tank, enemy, i, count, finalAngle);
+            this.audio.playChirp(1.22 + i * 0.09);
+            this.spawnExplosionParticles(init.x, init.y, '#c7a4ff', 6);
             b.projectiles.push({
               id: `orb_${i}_${Date.now()}`,
               ownerSide: side,
               charId: tank.charId,
               skillId,
               kind: 'homingOrb',
-              x: muzzle.x,
-              y: muzzle.y,
-              vx: Math.cos(launchA) * spd,
-              vy: Math.sin(launchA) * spd - 95,
+              x: init.x,
+              y: init.y,
+              vx: init.vx,
+              vy: init.vy,
               windFactor: 0,
-              gravityScale: 0.28,
-              radius: 9,
+              gravityScale: 0,
+              radius: 9.5,
               damage: skillDef.damage,
               aoeRadius: skillDef.radius,
               crater: skillDef.crater,
-              coverMultiplier: 0.8,
-              knockback: 0.55,
+              coverMultiplier: 0.9,
+              knockback: 0.5,
               homing: true,
               homingTargetSide: enemySide,
-              homingCurveBias: (i % 2 === 0 ? -1 : 1) * 0.12,
-              phaseGraceTicks: 30, // Curves & bypasses partial cover!
+              orbIndex: i,
+              phaseCoverCharges: 2, // Bypasses partial cover blocks smoothly!
+              phasedBlockIds: [],
               trailColor: '#b388ff',
-              trail: [],
+              trail: [{ x: init.x, y: init.y }],
               age: 0,
             });
           },
@@ -2291,6 +2294,7 @@ class FluffyTankApp {
     this.updateSplitHintBanner();
     this.renderer.render({
       ...b,
+      selectedSkill: this.selectedSkill,
       drag: this.drag,
     });
   }
@@ -2315,29 +2319,16 @@ class FluffyTankApp {
       for (let i = b.projectiles.length - 1; i >= 0; i--) {
         const proj = b.projectiles[i];
 
-        // Homing steering for Tuxedo Cat's 暗夜七連影
+        // Homing steering for Tuxedo Cat's 暗夜七連影 (shared deterministic helper!)
         if (proj.homing && proj.homingTargetSide) {
-          const target = b.tanks[proj.homingTargetSide];
-          if (target && target.hp > 0) {
-            const dx = target.x - proj.x;
-            const dy = target.y - 20 - proj.y;
-            const desired = Math.atan2(dy, dx) + (proj.age < 26 ? proj.homingCurveBias : 0);
-            const cur = Math.atan2(proj.vy, proj.vx);
-            let diff = desired - cur;
-            while (diff > Math.PI) diff -= Math.PI * 2;
-            while (diff < -Math.PI) diff += Math.PI * 2;
-            const maxTurn = 0.085;
-            const nextA = cur + Math.max(-maxTurn, Math.min(maxTurn, diff));
-            const speed = Math.max(540, Math.hypot(proj.vx, proj.vy));
-            proj.vx = Math.cos(nextA) * speed;
-            proj.vy = Math.sin(nextA) * speed;
-          }
+          stepHomingOrbSteering(proj, b.tanks[proj.homingTargetSide]);
         }
 
         // Exact shared ballistic step!
         stepProjectile(proj, b.wind, dt);
         proj.trail.push({ x: proj.x, y: proj.y });
-        if (proj.trail.length > 14) proj.trail.shift();
+        const maxTrail = proj.homing ? 24 : 14;
+        if (proj.trail.length > maxTrail) proj.trail.shift();
 
         // AI auto-split for Tuxedo Cat signature skill
         if (
@@ -2391,13 +2382,20 @@ class FluffyTankApp {
       }
     }
 
-    // Block collision (homing orbs can phase past partial cover during grace window!)
-    const canBypassBlock = Boolean(proj.homing && proj.age < (proj.phaseGraceTicks || 28));
-    if (!canBypassBlock) {
-      for (const blk of b.blocks) {
-        if (pointHitsBlock(proj.x, proj.y, blk, 3)) {
-          return { kind: 'block', block: blk, x: proj.x, y: proj.y };
+    // Block collision (homing orbs can phase past 1 partial cover block!)
+    for (const blk of b.blocks) {
+      if (pointHitsBlock(proj.x, proj.y, blk, 3)) {
+        if (proj.homing) {
+          if (!proj.phasedBlockIds) proj.phasedBlockIds = [];
+          if (proj.phasedBlockIds.includes(blk.id)) continue;
+          if ((proj.phaseCoverCharges || 0) > 0) {
+            proj.phaseCoverCharges -= 1;
+            proj.phasedBlockIds.push(blk.id);
+            this.spawnExplosionParticles(proj.x, proj.y, '#c7a4ff', 6);
+            continue;
+          }
         }
+        return { kind: 'block', block: blk, x: proj.x, y: proj.y };
       }
     }
 

@@ -66,7 +66,7 @@ npx serve -l 8765 .
 
 ## GitHub Pages 部署步驟
 
-本專案目前版本為 **`v1.0.7`**（工作分支 `main`），所有資源引用皆採相對路徑（`./style.css?v=1.0.7`、`./js/main.js?v=1.0.7` 與相對 ES Module import），可直接部署於 GitHub Pages 子路徑（如 `https://<username>.github.io/<repo-name>/`）：
+本專案目前版本為 **`v1.0.8`**（工作分支 `main`），所有資源引用皆採相對路徑（`./style.css?v=1.0.8`、`./js/main.js?v=1.0.8` 與相對 ES Module import），可直接部署於 GitHub Pages 子路徑（如 `https://<username>.github.io/<repo-name>/`）：
 
 1. 將 `FluffyTank` 專案檔案推送至 GitHub Repository 的 `main` 分支根目錄（確認 `index.html` 位於發佈分支根目錄）。
 2. 開啟 Repository 的 **Settings → Pages**。

@@ -5,8 +5,8 @@
  * orbital lasers, blizzard overlay, and portrait rendering.
  */
 
-import { WORLD_W, WORLD_H, TERRAIN_STEP, MUZZLE_OFFSET_Y, MUZZLE_LENGTH } from './physics.js';
-import { getCharacter } from './characters.js';
+import { WORLD_W, WORLD_H, TERRAIN_STEP, MUZZLE_OFFSET_Y, MUZZLE_LENGTH } from './physics.js?v=1.0.8';
+import { getCharacter } from './characters.js?v=1.0.8';
 
 const OUTLINE = '#3d251e';
 
@@ -824,11 +824,28 @@ export class GameRenderer {
     this.drawBlocks(ctx, state.blocks);
 
     // Draw prediction dotted line during active aiming (local or synced remote)
-    if (state.aimPreview && state.aimPreview.points && state.aimPreview.points.length > 1) {
+    if (state.aimPreview && ((state.aimPreview.points && state.aimPreview.points.length > 1) || (state.aimPreview.homingPaths && state.aimPreview.homingPaths.length > 0))) {
       this.drawPredictionLine(ctx, state.aimPreview, state.time);
       if (state.aimPreview.remote && state.aimPreview.side && state.tanks[state.aimPreview.side]) {
         this.drawRemoteAimBadge(ctx, state.tanks[state.aimPreview.side], state.aimPreview);
       }
+    }
+
+    // Draw pulsing violet lock-on ring on enemy when Tuxedo Cat selects/fires 暗夜七連影!
+    const activeHomingProj = state.projectiles.find((p) => p.homing && p.homingTargetSide);
+    const activeTank = state.tanks[state.activeSide];
+    const aimingHomingSkill =
+      state.phase === 'aiming' &&
+      activeTank &&
+      activeTank.charId === 'tuxedo' &&
+      state.selectedSkill === 'awakening';
+    const lockTargetSide = activeHomingProj
+      ? activeHomingProj.homingTargetSide
+      : aimingHomingSkill
+        ? (state.activeSide === 'p1' ? 'p2' : 'p1')
+        : null;
+    if (lockTargetSide && state.tanks[lockTargetSide] && state.tanks[lockTargetSide].hp > 0) {
+      this.drawHomingLockRing(ctx, state.tanks[lockTargetSide], state.time, Boolean(activeHomingProj));
     }
 
     // Draw tanks
@@ -1138,6 +1155,51 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  drawHomingLockRing(ctx, target, time, firing = false) {
+    ctx.save();
+    ctx.translate(target.x, target.y - 20);
+    const pulse = 1 + Math.sin(time * 10) * 0.09;
+    ctx.scale(pulse, pulse);
+    ctx.rotate(time * (firing ? 3.5 : 1.6));
+    ctx.strokeStyle = '#9c6bff';
+    ctx.lineWidth = 3.2;
+    ctx.setLineDash([10, 7]);
+    ctx.beginPath();
+    ctx.arc(0, 0, 38, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 30, Math.sin(a) * 30);
+      ctx.lineTo(Math.cos(a) * 46, Math.sin(a) * 46);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (!firing) {
+      const label = '🌙 暗夜鎖定・拖曳即自動追蹤！';
+      ctx.save();
+      ctx.font = '900 13px "Nunito", "Noto Sans TC", sans-serif';
+      const tw = ctx.measureText(label).width + 20;
+      const bx = Math.max(12, Math.min(WORLD_W - tw - 12, target.x - tw * 0.5));
+      const by = Math.max(20, target.y - 90);
+      ctx.fillStyle = 'rgba(72, 34, 138, 0.92)';
+      ctx.strokeStyle = OUTLINE;
+      ctx.lineWidth = 2.4;
+      roundRectPath(ctx, bx, by, tw, 26, 13);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f3e8ff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + tw * 0.5, by + 13);
+      ctx.restore();
+    }
+  }
+
   drawPredictionLine(ctx, aimPreview, time = 0) {
     const points = Array.isArray(aimPreview) ? aimPreview : aimPreview.points;
     const charId = Array.isArray(aimPreview) ? 'penguin' : aimPreview.charId;
@@ -1148,6 +1210,30 @@ export class GameRenderer {
     const aoeRadius = !Array.isArray(aimPreview) ? (aimPreview.aoeRadius || 46) : 46;
     const beamXs = !Array.isArray(aimPreview) ? aimPreview.beamXs : null;
     const frozen = !Array.isArray(aimPreview) && Boolean(aimPreview.frozen);
+    const isHomingOrbs = !Array.isArray(aimPreview) && Boolean(aimPreview.isHomingOrbs);
+    const homingPaths = !Array.isArray(aimPreview) ? aimPreview.homingPaths : null;
+
+    // Special 5-arc violet tracking preview for Tuxedo Cat's 暗夜七連影!
+    if (isHomingOrbs && Array.isArray(homingPaths) && homingPaths.length > 0) {
+      ctx.save();
+      for (let pIdx = 0; pIdx < homingPaths.length; pIdx++) {
+        const path = homingPaths[pIdx];
+        if (!path || path.length < 2) continue;
+        ctx.strokeStyle = pIdx % 2 === 0 ? 'rgba(156, 107, 255, 0.85)' : 'rgba(235, 220, 255, 0.9)';
+        ctx.lineWidth = pIdx === 2 ? 3.2 : 2.2;
+        ctx.setLineDash([8, 6]);
+        ctx.lineDashOffset = -time * 48;
+        ctx.beginPath();
+        ctx.moveTo(path[0].x, path[0].y);
+        for (let i = 1; i < path.length; i++) {
+          ctx.lineTo(path[i].x, path[i].y);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+      return;
+    }
 
     ctx.save();
     let color = charId === 'suneo' ? '#ffd23f' : charId === 'penguin' ? '#49b6ff' : '#ffffff';
@@ -1401,14 +1487,23 @@ export class GameRenderer {
       ctx.arc(0, 0, 4, 0, Math.PI * 2);
       ctx.fill();
     } else if (proj.kind === 'homingOrb') {
+      // Glowing violet-silver shadow comet orb
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 18);
+      glow.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      glow.addColorStop(0.45, 'rgba(156, 107, 255, 0.85)');
+      glow.addColorStop(1, 'rgba(124, 77, 255, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.fill();
+
       ctx.fillStyle = '#7c4dff';
       ctx.beginPath();
       ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+      drawStar(ctx, 0, 0, 6, 2.5, 4);
       ctx.fill();
     } else if (proj.kind === 'splitBlack' || proj.kind === 'splitWhite') {
       ctx.fillStyle = proj.kind === 'splitWhite' ? '#ffffff' : '#262933';
