@@ -439,10 +439,15 @@ export class NetworkManager {
     return new Promise((resolve) => {
       let settled = false;
       let timer = null;
+      let cleanup = null;
       const done = (result) => {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
+          if (cleanup) {
+            try { cleanup(); } catch { /* ignore */ }
+            cleanup = null;
+          }
           if (this.connectTimeoutTimer === timer) this.connectTimeoutTimer = null;
           if (this._activeResolve === done) this._activeResolve = null;
           resolve(result);
@@ -505,7 +510,6 @@ export class NetworkManager {
         const reusedPeer = this.peer;
         const onReusedError = (err) => {
           if (settled || myAttempt !== this.attemptId || this.peer !== reusedPeer) return;
-          reusedPeer.off('error', onReusedError);
           const type = err?.type || 'unknown';
           if (type === 'peer-unavailable') {
             done({ ok: false, code: 'ROOM_NOT_FOUND', message: `找不到房間「${code}」，請確認 5 碼房號是否輸入正確。` });
@@ -514,6 +518,7 @@ export class NetworkManager {
           }
         };
         reusedPeer.on('error', onReusedError);
+        cleanup = () => reusedPeer.off('error', onReusedError);
         startDataConn(reusedPeer);
         return;
       }
