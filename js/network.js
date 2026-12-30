@@ -569,16 +569,30 @@ export class NetworkManager {
     this.isReconnecting = isRejoin;
     this.setStatus('connecting', isRejoin ? `正在重新連回房間 ${code}...` : `正在加入房間 ${code}...`);
 
-    // Attempt 1: fast dial (reuses open Peer on rejoin, 4.5s timeout on rejoin / 8s on initial join)
-    const firstTimeout = isRejoin ? 4500 : 8000;
-    let res = await this._guestDialOnce(code, isRejoin, firstTimeout, myAttempt, !isRejoin);
-    if (myAttempt !== this.attemptId || this.destroyed) return false;
+    const hasReusablePeer = Boolean(
+      isRejoin &&
+      this.peer &&
+      !this.peer.destroyed &&
+      this.peer.open &&
+      !this.peer.disconnected
+    );
 
-    // On rejoin timeout / ICE stall / reused-peer hiccup, perform 1 bounded fallback with fresh Peer (4.5s)!
-    if (!res.ok && isRejoin && res.code !== 'ROOM_NOT_FOUND' && !this.isSignalFailSimulated()) {
-      this.setStatus('connecting', `重連房間 ${code} 中（重新建立信令通道）...`);
-      this.destroyPeerOnly();
-      res = await this._guestDialOnce(code, true, 4500, myAttempt, true);
+    let res;
+    if (hasReusablePeer) {
+      // Stage 1: fast dial reusing already-open signaling Peer (4.0s bounded)
+      res = await this._guestDialOnce(code, true, 4000, myAttempt, false);
+      if (myAttempt !== this.attemptId || this.destroyed) return false;
+
+      // Stage 2: bounded fallback with fresh Peer (4.8s -> total <= 8.8s)
+      if (!res.ok && res.code !== 'ROOM_NOT_FOUND' && !this.isSignalFailSimulated()) {
+        this.setStatus('connecting', `重連房間 ${code} 中（重新建立信令通道）...`);
+        this.destroyPeerOnly();
+        res = await this._guestDialOnce(code, true, 4800, myAttempt, true);
+        if (myAttempt !== this.attemptId || this.destroyed) return false;
+      }
+    } else {
+      // Fresh Peer dial (initial join or retry after prior timeout): single uninterrupted 8.5s bounded attempt
+      res = await this._guestDialOnce(code, isRejoin, 8500, myAttempt, true);
       if (myAttempt !== this.attemptId || this.destroyed) return false;
     }
 
