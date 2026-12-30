@@ -59,7 +59,7 @@ import {
   getRoomCodeFromUrl,
 } from './network.js';
 
-export const APP_VERSION = '1.0.4';
+export const APP_VERSION = '1.0.5';
 export const AIM_PREVIEW_TTL_MS = 1600;
 export const AIM_PREVIEW_HOLD_REFRESH_MS = 450;
 
@@ -586,9 +586,7 @@ class FluffyTankApp {
 
     if (this.logoTapCount < 5) {
       this.audio.playChirp(0.85 + this.logoTapCount * 0.08);
-      if (this.logoTapCount >= 2) {
-        this.showToast(`✨ 神秘共鳴 (${this.logoTapCount}/5)...`, 1200);
-      }
+      this.showToast(`✨ 神秘共鳴 (${this.logoTapCount}/5)... 再連點開啟密碼認證`, 1800);
       return;
     }
 
@@ -674,8 +672,7 @@ class FluffyTankApp {
 
       card.addEventListener('click', () => {
         if (locked) {
-          this.audio.playError();
-          this.showToast('🔒 隱藏提示：連續點擊上方標題 Logo 5 下可開啟神秘認證！', 2600);
+          this.handleSecretLogoTap(card);
           return;
         }
         this.audio.playDing();
@@ -742,10 +739,13 @@ class FluffyTankApp {
       btn.type = 'button';
       btn.className = `online-char-btn${isSelected ? ' selected' : ''}${locked ? ' locked' : ''}`;
       btn.dataset.charId = charId;
-      btn.disabled = locked;
+      btn.setAttribute('aria-disabled', String(locked));
       btn.textContent = locked ? '？？？' : `${def.skills.basic.icon} ${def.name}`;
       btn.addEventListener('click', () => {
-        if (locked) return;
+        if (locked) {
+          this.handleSecretLogoTap(btn);
+          return;
+        }
         this.audio.playDing();
         this.selectedChars[mySide] = charId;
         this.renderOnlineCharPicker();

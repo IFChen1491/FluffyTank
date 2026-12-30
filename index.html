@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffecd1">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23ffecd1'/%3E%3Ccircle cx='32' cy='28' r='16' fill='%2373c2f5' stroke='%233d251e' stroke-width='4'/%3E%3Crect x='10' y='38' width='44' height='14' rx='7' fill='%23ff7b54' stroke='%233d251e' stroke-width='4'/%3E%3C/svg%3E">
   <title>毛球戰車大作戰｜Fluffy Tank</title>
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=1.0.5">
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -26,13 +26,13 @@
     <!-- ==================== SCREEN 1: TITLE ==================== -->
     <section id="screen-title" class="screen screen-menu">
       <div class="menu-topbar">
-        <span class="version-pill">v1.0.4 · 純前端靜態版</span>
+        <span class="version-pill">v1.0.5 · 純前端靜態版</span>
         <button id="btn-title-mute" type="button" class="btn btn-icon" aria-label="靜音切換" aria-pressed="false">🔊</button>
       </div>
 
       <div class="title-hero">
         <div class="hero-badge">🐾 萌系回合砲擊大作戰</div>
-        <h1 id="title-logo" class="game-title" role="button" tabindex="0">毛球戰車大作戰</h1>
+        <h1 class="game-title-wrap"><button id="title-logo" type="button" class="game-title">毛球戰車大作戰</button></h1>
         <p class="game-subtitle">Fluffy Tank · 蓄力拖曳瞄準 × 掩體爆破 × 覺醒逆轉</p>
 
         <div class="mode-buttons">
@@ -281,6 +281,6 @@
     </div>
   </div>
 
-  <script type="module" src="./js/main.js"></script>
+  <script type="module" src="./js/main.js?v=1.0.5"></script>
 </body>
 </html>

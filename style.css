@@ -210,8 +210,17 @@ textarea {
   margin-bottom: 10px;
 }
 
+.game-title-wrap {
+  margin: 0;
+}
+
 .game-title {
   margin: 0;
+  padding: 4px 10px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  font-weight: 900;
   font-size: clamp(30px, 6vw, 48px);
   line-height: 1.15;
   color: #ff6b4a;
