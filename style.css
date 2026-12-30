@@ -215,11 +215,24 @@ textarea {
   font-size: clamp(30px, 6vw, 48px);
   line-height: 1.15;
   color: #ff6b4a;
+  cursor: pointer;
+  touch-action: manipulation;
   text-shadow:
     3px 3px 0 var(--ink),
     -2px -2px 0 #ffffff,
     2px -2px 0 #ffffff,
     -2px 2px 0 #ffffff;
+  transition: transform 0.08s ease;
+}
+
+.tap-logo-heading {
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.08s ease;
+}
+
+.logo-tap-pop {
+  transform: scale(0.95) !important;
 }
 
 .game-subtitle {
@@ -316,6 +329,8 @@ textarea {
   font-weight: 900;
   box-shadow: 0 3px 0 var(--ink);
   cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.08s ease;
 }
 
 .screen-subtitle {

@@ -26,13 +26,13 @@
     <!-- ==================== SCREEN 1: TITLE ==================== -->
     <section id="screen-title" class="screen screen-menu">
       <div class="menu-topbar">
-        <span class="version-pill">v1.0.3 · 純前端靜態版</span>
+        <span class="version-pill">v1.0.4 · 純前端靜態版</span>
         <button id="btn-title-mute" type="button" class="btn btn-icon" aria-label="靜音切換" aria-pressed="false">🔊</button>
       </div>
 
       <div class="title-hero">
         <div class="hero-badge">🐾 萌系回合砲擊大作戰</div>
-        <h1 class="game-title">毛球戰車大作戰</h1>
+        <h1 id="title-logo" class="game-title" role="button" tabindex="0">毛球戰車大作戰</h1>
         <p class="game-subtitle">Fluffy Tank · 蓄力拖曳瞄準 × 掩體爆破 × 覺醒逆轉</p>
 
         <div class="mode-buttons">
@@ -94,7 +94,7 @@
     <section id="screen-online-lobby" class="screen screen-menu hidden">
       <div class="screen-header">
         <button id="btn-online-back" type="button" class="btn btn-ghost btn-back">← 返回</button>
-        <h2>🌐 線上 P2P 對戰（PeerJS）</h2>
+        <h2 id="online-logo" class="tap-logo-heading">🌐 線上 P2P 對戰（PeerJS）</h2>
         <div class="header-spacer"></div>
       </div>
 
@@ -235,6 +235,7 @@
           id="input-secret-pwd"
           type="password"
           inputmode="numeric"
+          pattern="[0-9]*"
           maxlength="8"
           placeholder="請輸入密碼"
           aria-label="解鎖密碼"

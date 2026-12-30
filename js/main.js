@@ -59,7 +59,7 @@ import {
   getRoomCodeFromUrl,
 } from './network.js';
 
-export const APP_VERSION = '1.0.3';
+export const APP_VERSION = '1.0.4';
 export const AIM_PREVIEW_TTL_MS = 1600;
 export const AIM_PREVIEW_HOLD_REFRESH_MS = 450;
 
@@ -167,6 +167,7 @@ class FluffyTankApp {
       },
 
       // Title
+      titleLogo: $('title-logo'),
       btnModePve: $('btn-mode-pve'),
       btnModeHotseat: $('btn-mode-hotseat'),
       btnModeOnline: $('btn-mode-online'),
@@ -186,6 +187,7 @@ class FluffyTankApp {
       btnCharBack: $('btn-char-back'),
 
       // Online Lobby
+      onlineLogo: $('online-logo'),
       onlinePanel: document.querySelector('#screen-online-lobby .online-panel'),
       btnCreateRoom: $('btn-create-room'),
       btnJoinRoom: $('btn-join-room'),
@@ -319,10 +321,20 @@ class FluffyTankApp {
       this.showScreen('title');
     });
 
-    // Char Select & Secret 5-tap Logo
+    // Char Select, Title & Online Logo Secret 5-tap trigger
     this.dom.charSelectLogo.addEventListener('click', () => {
-      this.handleCharSelectLogoTap();
+      this.handleSecretLogoTap(this.dom.charSelectLogo);
     });
+    if (this.dom.titleLogo) {
+      this.dom.titleLogo.addEventListener('click', () => {
+        this.handleSecretLogoTap(this.dom.titleLogo);
+      });
+    }
+    if (this.dom.onlineLogo) {
+      this.dom.onlineLogo.addEventListener('click', () => {
+        this.handleSecretLogoTap(this.dom.onlineLogo);
+      });
+    }
 
     this.dom.btnCharBack.addEventListener('click', () => {
       this.audio.playDing();
@@ -557,16 +569,26 @@ class FluffyTankApp {
     this.showScreen('charSelect');
   }
 
-  handleCharSelectLogoTap() {
+  handleSecretLogoTap(targetEl = null) {
     const now = Date.now();
-    if (now - this.logoLastTapAt > 3000) {
+    if (now - this.logoLastTapAt > 4000) {
       this.logoTapCount = 0;
     }
     this.logoLastTapAt = now;
     this.logoTapCount += 1;
 
+    if (targetEl) {
+      targetEl.classList.remove('logo-tap-pop');
+      void targetEl.offsetWidth;
+      targetEl.classList.add('logo-tap-pop');
+      setTimeout(() => targetEl.classList.remove('logo-tap-pop'), 110);
+    }
+
     if (this.logoTapCount < 5) {
       this.audio.playChirp(0.85 + this.logoTapCount * 0.08);
+      if (this.logoTapCount >= 2) {
+        this.showToast(`✨ 神秘共鳴 (${this.logoTapCount}/5)...`, 1200);
+      }
       return;
     }
 
@@ -578,6 +600,10 @@ class FluffyTankApp {
     this.dom.pwdFeedback.className = 'pwd-feedback';
     this.dom.modalPassword.classList.remove('hidden');
     setTimeout(() => this.dom.inputSecretPwd.focus(), 50);
+  }
+
+  handleCharSelectLogoTap() {
+    this.handleSecretLogoTap(this.dom.charSelectLogo);
   }
 
   submitSecretPassword() {
@@ -636,7 +662,7 @@ class FluffyTankApp {
       card.type = 'button';
       card.className = `char-card${selected ? ' selected' : ''}${locked ? ' locked' : ''}`;
       card.dataset.charId = charId;
-      card.disabled = locked;
+      card.setAttribute('aria-disabled', String(locked));
       card.innerHTML = `
         <canvas class="char-portrait" width="96" height="96"></canvas>
         <div class="char-card-name">${locked ? '？？？' : def.name}</div>
@@ -647,7 +673,11 @@ class FluffyTankApp {
       requestAnimationFrame(() => renderCharacterPortrait(portrait, charId, locked));
 
       card.addEventListener('click', () => {
-        if (locked) return;
+        if (locked) {
+          this.audio.playError();
+          this.showToast('🔒 隱藏提示：連續點擊上方標題 Logo 5 下可開啟神秘認證！', 2600);
+          return;
+        }
         this.audio.playDing();
         this.selectedChars[slot] = charId;
         this.renderCharSelect();
