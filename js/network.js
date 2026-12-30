@@ -356,13 +356,16 @@ export class NetworkManager {
 
       localPeer.on('disconnected', () => {
         if (this.destroyed || this.peer !== localPeer) return;
-        if (this.peer && !this.peer.destroyed) {
+        const softReconnect = () => {
+          if (this.destroyed || this.peer !== localPeer || localPeer.destroyed || !localPeer.disconnected) return;
           try {
-            this.peer.reconnect();
+            localPeer.reconnect();
           } catch {
             // ignore
           }
-        }
+        };
+        softReconnect();
+        setTimeout(softReconnect, 1200);
       });
 
       localPeer.on('error', (err) => {
@@ -378,7 +381,25 @@ export class NetworkManager {
           }
           // Fresh room creation collision -> retry once with new random code
           this.destroyPeerOnly();
-          done(null);
+          this.createRoom(generateRoomCode(5)).then(done);
+          return;
+        }
+        // Once Host room is open, trailing ICE/signaling errors from a dead/replaced
+        // Guest PeerID (peer-unavailable / webrtc) are non-fatal to Host's room!
+        if (settled && (type === 'peer-unavailable' || type === 'webrtc')) {
+          return;
+        }
+        if (settled && (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed')) {
+          if (this.isConnected()) {
+            // Active WebRTC DataChannel stays alive; softly attempt signaling reconnect
+            try { if (localPeer.disconnected) localPeer.reconnect(); } catch { /* ignore */ }
+            return;
+          }
+          if (this.isReconnecting && this.hostWaitTimer) {
+            // Keep bounded wait timer in control of UI recovery
+            return;
+          }
+          this.setStatus('disconnected', '信令連線暫時中斷，請按「重新連線」或「退出房間」。');
           return;
         }
         if (type === 'network' || type === 'server-error' || type === 'socket-error' || type === 'socket-closed') {
